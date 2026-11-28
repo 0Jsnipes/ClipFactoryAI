@@ -65,6 +65,12 @@ services:
       - OUTPUT_DIR=/output
       - PORT=3100
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3100/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 120s
     depends_on:
       - backend
 
@@ -94,5 +100,7 @@ services:
     restart: unless-stopped
     stop_grace_period: 45s
     depends_on:
-      - backend
-      - renderer
+      backend:
+        condition: service_started
+      renderer:
+        condition: service_healthy

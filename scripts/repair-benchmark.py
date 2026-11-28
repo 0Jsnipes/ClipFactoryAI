@@ -1,5 +1,6 @@
 """Rerender failed QA candidates and retain the initial benchmark evidence."""
 import json
+import argparse
 import sys
 import threading
 import time
@@ -14,6 +15,9 @@ from importlib.util import module_from_spec, spec_from_file_location
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--all', action='store_true', help='Rerender every clip after a renderer repair')
+    args = parser.parse_args()
     store = Store()
     if store.settings()['auto_publish']:
         raise RuntimeError('Disable automatic publishing before benchmarking')
@@ -31,7 +35,7 @@ def main():
     before_disk = sum(p.stat().st_size for p in Path('output').rglob('*') if p.is_file())
     begin = time.perf_counter()
     for clip in store.list('clips'):
-        if clip['run_id'] == run_id and not clip['qa']['passed']:
+        if clip['run_id'] == run_id and (args.all or not clip['qa']['passed']):
             regenerate(clip['id'])
     producer = Producer(store)
     try:
@@ -53,10 +57,12 @@ def main():
     clips = [c for c in store.list('clips') if c['run_id'] == run_id]
     passed = [c for c in clips if c['qa']['passed']]
     after_disk = sum(p.stat().st_size for p in Path('output').rglob('*') if p.is_file())
-    report = {**original, 'repair_wall_seconds': elapsed, 'total_including_repair_seconds': original['wall_seconds'] + elapsed,
+    cumulative = original.get('total_including_repair_seconds', original['wall_seconds']) + elapsed
+    report = {**original, 'repair_wall_seconds': original.get('repair_wall_seconds', 0) + elapsed,
+              'total_including_repair_seconds': cumulative,
               'quality_passed': len(passed), 'uploaded': sum(c['state'] == 'ready' for c in passed),
               'rejected': len(clips) - len(passed),
-              'quality_clips_per_hour': len(passed) * 3600 / (original['wall_seconds'] + elapsed),
+              'quality_clips_per_hour': len(passed) * 3600 / cumulative,
               'output_disk_growth_bytes': original['output_disk_growth_bytes'] + after_disk - before_disk,
               'repair_peak_vram_mb': max((s['vram_mb'] or 0 for s in samples), default=0),
               'clips': [{'id': c['id'], 'title': c['title'], 'state': c['state'], 'qa': c['qa']} for c in clips]}
