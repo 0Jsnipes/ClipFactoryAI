@@ -7,7 +7,9 @@ from functools import lru_cache
 @lru_cache(maxsize=1)
 def nvenc_available():
     try:
-        result = subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=128x128:rate=10',
+        # Some NVIDIA encoder/driver combinations reject 128px test frames.
+        # Probe a normal SD frame so a supported encoder is not misclassified.
+        result = subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x240:rate=10',
                     '-t', '0.1', '-c:v', 'h264_nvenc', '-f', 'null', '-'], capture_output=True, timeout=15)
         return result.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
