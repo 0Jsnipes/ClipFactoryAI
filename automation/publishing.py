@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 from ghl_autopilot import GHLError, payload
 from .store import ident
-from .storage import PUBLISH_GRACE, refresh_clip_url, scheduling_window, StorageError
+from .storage import publication_grace, refresh_clip_url, scheduling_window, StorageError
 
 
 def queue_post(store, client, clip_id, platform, scheduled_at=None):
@@ -36,7 +36,7 @@ def queue_post(store, client, clip_id, platform, scheduled_at=None):
         available = scheduling_window(scheduled_at, now, ttl=ttl)
         if available <= now:
             clip = refresh_clip_url(store, clip_id,
-                    needed_until=scheduled_at.timestamp() + PUBLISH_GRACE if scheduled_at else None)
+                    needed_until=scheduled_at.timestamp() + publication_grace() if scheduled_at else None)
     description = clip['qa'].get('descriptions', {}).get(platform, clip['description'])
     body = payload(platform, account, client.user, clip['media_url'], description, clip['title'], scheduled_at)
     with store.connect() as db:
@@ -107,7 +107,7 @@ def submit_next(store, client):
             return
         if settings['accounts'].get(row['platform']) != row['account_id'] or not clip['approved']:
             raise ValueError('Account or clip approval changed')
-        needed = datetime.fromisoformat(row['schedule_at']).timestamp() + PUBLISH_GRACE if row['schedule_at'] else None
+        needed = datetime.fromisoformat(row['schedule_at']).timestamp() + publication_grace() if row['schedule_at'] else None
         clip = refresh_clip_url(store, row['clip_id'], needed_until=needed)
         if row['request']['media'][0]['url'] != clip['media_url']:
             row['request']['media'][0]['url'] = clip['media_url']
@@ -143,8 +143,8 @@ def reconcile(store, client):
             try:
                 status = sync_post(store, client, row)
                 if status == 'scheduled' and row.get('media_expires_at'):
-                    target = datetime.fromisoformat(row['schedule_at']).timestamp() + PUBLISH_GRACE
-                    if row['media_expires_at'] < max(time.time() + PUBLISH_GRACE, target):
+                    target = datetime.fromisoformat(row['schedule_at']).timestamp() + publication_grace()
+                    if row['media_expires_at'] < max(time.time() + publication_grace(), target):
                         clip = refresh_clip_url(store, row['clip_id'], needed_until=target, force=True)
                         body = {**row['request'], 'media': [{'url': clip['media_url'], 'type': 'video/mp4'}]}
                         client.update_post(row['remote_id'], body)

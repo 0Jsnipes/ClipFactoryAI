@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from automation.store import Store
-from automation.publishing import queue_post, submit_next, recover_submissions
+from automation.publishing import queue_post, submit_next, recover_submissions, reconcile
 from ghl_autopilot import GHLError
 
 
@@ -107,3 +107,79 @@ def test_verified_draft_is_updated_without_creating_duplicate_post(ready):
     submit_next(store, client)
     assert store.get('publishing', first['id'])['state'] == 'scheduled'
     assert client.calls == 2
+
+
+def test_private_media_for_distant_schedule_waits_locally(ready, monkeypatch):
+    store, clip = ready
+    store.update('clips', clip, storage_provider='s3_private', storage_key='clips/hash.mp4', media_expires_at=10)
+    with store.connect() as db:
+        db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', ('e2e_verified', 'true'))
+    client = FakeGHL()
+    def premature(*args, **kwargs):
+        pytest.fail('Distant schedules must not sign or submit prematurely')
+    monkeypatch.setattr('automation.publishing.refresh_clip_url', premature)
+    row = queue_post(store, client, clip, 'youtube', datetime.now(timezone.utc) + timedelta(days=20))
+    assert row['available_at'] > time.time() + 12 * 86400
+    submit_next(store, client)
+    assert client.calls == 0
+    assert store.get('publishing', row['id'])['state'] == 'queued'
+
+
+def test_scheduled_media_refresh_updates_same_remote_post(ready, monkeypatch):
+    store, clip = ready
+    client = FakeGHL()
+    row = queue_post(store, client, clip, 'youtube')
+    submit_next(store, client)
+    target = datetime.now(timezone.utc) + timedelta(days=1)
+    store.update('publishing', row['id'], state='scheduled', schedule_at=target.isoformat(), media_expires_at=10)
+    client.status = 'scheduled'
+    def refreshed(*args, **kwargs):
+        assert kwargs['force'] is True
+        return {'media_url': 'https://example.com/refreshed.mp4', 'media_expires_at': time.time() + 604800}
+    monkeypatch.setattr('automation.publishing.refresh_clip_url', refreshed)
+    reconcile(store, client)
+    saved = store.get('publishing', row['id'])
+    assert saved['remote_id'] == 'remote'
+    assert saved['request']['media'][0]['url'].endswith('refreshed.mp4')
+    assert client.calls == 2
+
+
+def test_account_quota_blocks_fourth_daily_clip(ready):
+    store, clip = ready
+    with store.connect() as db:
+        db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', ('e2e_verified', 'true'))
+    client = FakeGHL()
+    target = datetime.now(timezone.utc) + timedelta(days=1)
+    original = store.get('clips', clip)
+    for index in range(3):
+        fields = {k: v for k, v in original.items() if k not in {'id', 'created_at'}}
+        next_clip = store.add_clip({**fields, 'sha256': 'quota-' + str(index),
+                                   'source_start': (index + 1) * 40, 'source_end': (index + 1) * 40 + 30})
+        queue_post(store, client, next_clip, 'youtube', target)
+    with pytest.raises(ValueError, match='limit'):
+        queue_post(store, client, clip, 'youtube', target)
+
+
+def test_automatic_schedule_keeps_three_per_platform_and_is_repeatable(ready):
+    from automation.publishing import schedule_automatic
+    store, clip = ready
+    with store.connect() as db:
+        db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', ('e2e_verified', 'true'))
+    store.configure({'accounts': {'youtube': 'account', 'tiktok': 'second-account'}})
+    # Selecting accounts intentionally revokes verification. Restore only as test fixture evidence.
+    with store.connect() as db:
+        db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', ('e2e_verified', 'true'))
+    store.configure({'auto_publish': True})
+    original = store.get('clips', clip)
+    fields = {k:v for k,v in original.items() if k not in {'id', 'created_at'}}
+    for index in range(3):
+        store.add_clip({**fields, 'sha256': 'automatic-' + str(index),
+                        'source_start': (index+1)*40, 'source_end': (index+1)*40+30})
+    now = datetime(2030, 1, 1, 14, tzinfo=timezone.utc)  # 09:00 Eastern
+    client = FakeGHL()
+    schedule_automatic(store, client, now)
+    schedule_automatic(store, client, now)
+    rows = store.list('publishing')
+    assert len(rows) == 6
+    assert {p: sum(r['platform'] == p for r in rows) for p in ('youtube', 'tiktok')} == {'youtube': 3, 'tiktok': 3}
+    assert client.calls == 0  # durable intent only; submission is separately claimed

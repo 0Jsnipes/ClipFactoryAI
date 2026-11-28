@@ -13,6 +13,11 @@ MAX_TTL = 604800
 PUBLISH_GRACE = 21600
 
 
+def publication_grace(ttl=None):
+    ttl = int(ttl if ttl is not None else os.getenv('MEDIA_URL_TTL_SECONDS', str(MAX_TTL)))
+    return min(PUBLISH_GRACE, ttl // 4)
+
+
 class StorageError(Exception):
     pass
 
@@ -82,9 +87,10 @@ def verify_signed_access(url, *, require_private=True):
         raise StorageError('media_access_transport_error') from None
 
 
-def scheduling_window(scheduled_at, now, *, ttl=MAX_TTL, grace=PUBLISH_GRACE):
+def scheduling_window(scheduled_at, now, *, ttl=MAX_TTL, grace=None):
     if scheduled_at is None:
         return now
+    grace = publication_grace(ttl) if grace is None else grace
     return max(now, scheduled_at.timestamp() + grace + 600 - ttl)
 
 
@@ -96,7 +102,7 @@ def refresh_clip_url(store, clip_id, *, needed_until=None, force=False, storage=
     if clip.get('storage_provider') != 's3_private':
         return clip
     storage = storage or private_storage()
-    required = max(now + PUBLISH_GRACE, needed_until or now)
+    required = max(now + publication_grace(storage.ttl), needed_until or now)
     if not force and clip.get('media_expires_at', 0) and clip['media_expires_at'] > required:
         return clip
     if required + 60 > now + storage.ttl:
