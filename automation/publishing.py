@@ -32,7 +32,7 @@ def queue_post(store, client, clip_id, platform, scheduled_at=None):
     with store.connect() as db:
         db.execute('BEGIN IMMEDIATE')
         existing = db.execute('SELECT * FROM publishing WHERE clip_id=? AND account_id=?', (clip_id, account)).fetchone()
-        if existing and (not scheduled_at or existing['state'] != 'draft'):
+        if existing and not (existing['state'] == 'draft' and (scheduled_at or json.loads(existing['request']) != body)):
             return store.get('publishing', existing['id'])
         if scheduled_at:
             zone = ZoneInfo(settings['timezone'])
@@ -45,7 +45,7 @@ def queue_post(store, client, clip_id, platform, scheduled_at=None):
         row_id = existing['id'] if existing else ident()
         if existing:
             db.execute("UPDATE publishing SET state='queued',schedule_at=?,request=?,error=NULL,available_at=0 WHERE id=?",
-                       (scheduled_at.isoformat(), json.dumps(body), row_id))
+                       (scheduled_at.isoformat() if scheduled_at else None, json.dumps(body), row_id))
         else:
             db.execute('INSERT INTO publishing (id,clip_id,platform,account_id,schedule_at,request,created_at) VALUES (?,?,?,?,?,?,?)',
                    (row_id, clip_id, platform, account, scheduled_at.isoformat() if scheduled_at else None,

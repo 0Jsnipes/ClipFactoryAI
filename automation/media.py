@@ -21,6 +21,27 @@ def probe(path):
     return json.loads(result.stdout)
 
 
+def validate_captions(words, *, width=1080, height=1920, font_size=48, x=0.46, y=0.70, max_width=0.76):
+    from PIL import ImageFont
+    font_path = Path('remotion/public/fonts/Montserrat-Variable.ttf')
+    font = ImageFont.truetype(str(font_path), font_size) if font_path.exists() else ImageFont.load_default(size=font_size)
+    reasons = []
+    if not words:
+        reasons.append('captions_missing')
+    if x - max_width / 2 < 0.05 or x + max_width / 2 > 0.90 or not 0.10 <= y <= 0.80:
+        reasons.append('captions_outside_safe_area')
+    for offset in range(0, len(words), 3):
+        text = ' '.join(str(word['text']) for word in words[offset:offset+3])
+        box = font.getbbox(text)
+        if box[2] - box[0] > width * max_width:
+            reasons.append('caption_block_too_wide')
+            break
+    if any(w['endMs'] - w['startMs'] < 40 or w['startMs'] < 0 for w in words):
+        reasons.append('caption_timing_unreadable')
+    return {'passed': not reasons, 'reasons': reasons, 'font_size': font_size,
+            'safe_area': {'x': x, 'y': y, 'max_width': max_width}, 'method': 'font_metrics_and_timestamps'}
+
+
 def validate_media(path, *, min_duration=20, max_duration=60, min_width=720,
                    max_black_ratio=0.1, max_silence_ratio=0.3):
     result = {'passed': False, 'reasons': [], 'audio': False, 'sha256': None}
@@ -34,6 +55,8 @@ def validate_media(path, *, min_duration=20, max_duration=60, min_width=720,
         duration = float(info['format']['duration'])
         width, height = video['width'], video['height']
         result.update(duration=duration, width=width, height=height)
+        if Path(path).stat().st_size > 500 * 1024 * 1024:
+            result['reasons'].append('platform_media_size_limit')
         if not min_duration - 0.1 <= duration <= max_duration + 0.1:
             result['reasons'].append('duration')
         if width < min_width or height < min_width * 16 / 9 or abs(width / height - 9 / 16) > 0.01:

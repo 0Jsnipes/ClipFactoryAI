@@ -25,6 +25,7 @@ services:
     container_name: openshorts-frontend
     environment:
       - VITE_PROXY_BACKEND=http://backend:8000
+      - VITE_USE_POLLING=true
     ports:
       - "127.0.0.1:5175:5173"
     volumes:

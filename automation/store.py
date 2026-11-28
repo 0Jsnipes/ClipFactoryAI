@@ -26,7 +26,8 @@ def defaults():
             'daily_target': int(os.getenv('DAILY_CLIP_TARGET', '100')),
             'post_limit': int(os.getenv('DAILY_POST_LIMIT_PER_ACCOUNT', '3')),
             'auto_publish': False, 'publishing_stopped': False, 'e2e_verified': False,
-            'enable_tiktok': True, 'enable_youtube': True, 'enable_instagram': False,
+            'enable_tiktok': os.getenv('ENABLE_TIKTOK', 'true').lower() == 'true',
+            'enable_youtube': os.getenv('ENABLE_YOUTUBE', 'true').lower() == 'true', 'enable_instagram': False,
             'accounts': {}, 'account_limits': {}, 'concurrency': 1,
             'daily_budget_usd': 5.0, 'ai_reservation_usd': 0.5,
             'min_free_gb': 10.0, 'job_timeout_seconds': 7200,
@@ -58,7 +59,14 @@ class Store:
         self.path = Path(path or os.getenv('AUTOMATION_DB_PATH', 'data/clipfactory.sqlite3'))
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
-            db.execute('PRAGMA journal_mode=WAL')
+            for attempt in range(100):
+                try:
+                    db.execute('PRAGMA journal_mode=WAL')
+                    break
+                except sqlite3.OperationalError as exc:
+                    if 'locked' not in str(exc).lower() or attempt == 99:
+                        raise
+                    time.sleep(0.05)
             db.execute('BEGIN IMMEDIATE')
             version = db.execute('PRAGMA user_version').fetchone()[0]
             for migration in sorted((Path(__file__).parent / 'migrations').glob('*.sql')):
@@ -249,3 +257,17 @@ class Store:
         with self.connect() as db, sqlite3.connect(target) as backup:
             db.backup(backup)
         return target
+
+    def revise_clip(self, clip_id, fields):
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            published = db.execute("SELECT 1 FROM publishing WHERE clip_id=? AND state NOT IN ('draft','failed','blocked') LIMIT 1", (clip_id,)).fetchone()
+            if published:
+                raise ValueError('Resolve active publishing before replacing media')
+            allowed = {'path', 'sha256', 'qa', 'title', 'description', 'score', 'reason'}
+            if set(fields) - allowed:
+                raise ValueError('Unknown revision fields')
+            fields = {**fields, 'approved': 0, 'media_url': None,
+                      'state': 'awaiting_upload' if fields['qa']['passed'] else 'rejected'}
+            values = [json.dumps(v) if k in JSON_FIELDS else v for k, v in fields.items()]
+            db.execute('UPDATE clips SET ' + ','.join(f'{k}=?' for k in fields) + ' WHERE id=?', (*values, clip_id))

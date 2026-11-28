@@ -26,6 +26,14 @@ ENV/
 .eggs/
 *.egg-info/
 .pytest_cache/
+.cache/
+.config/
+.playwright-mcp/
+**/node_modules/
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
 
 # Node
 node_modules/

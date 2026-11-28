@@ -2,7 +2,7 @@ import subprocess
 
 import pytest
 
-from automation.media import validate_media, caption_words
+from automation.media import validate_media, caption_words, validate_captions
 
 
 @pytest.fixture
@@ -35,3 +35,9 @@ def test_captions_use_relative_timestamps_and_exclude_cut_words():
     assert caption_words(transcript, 10, 11) == [
         {'text': 'hello', 'startMs': 0, 'endMs': 500},
         {'text': 'world', 'startMs': 600, 'endMs': 1000}]
+
+
+def test_caption_readability_rejects_offscreen_and_oversized_words():
+    assert validate_captions([{'text': 'Hello', 'startMs': 0, 'endMs': 500}])['passed']
+    assert not validate_captions([{'text': 'a' * 200, 'startMs': 0, 'endMs': 500}])['passed']
+    assert not validate_captions([{'text': 'Hello', 'startMs': 0, 'endMs': 500}], y=0.99)['passed']

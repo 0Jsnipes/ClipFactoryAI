@@ -59,6 +59,13 @@ class Schedule(BaseModel):
     scheduled_at: datetime | None = None
 
 
+class ClipText(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    title: str = Field(min_length=1, max_length=100)
+    youtube_description: str = Field(max_length=4500)
+    tiktok_description: str = Field(max_length=1700)
+
+
 class Research(BaseModel):
     topic: str = Field(min_length=1, max_length=300)
 
@@ -113,7 +120,7 @@ def state():
         path = Path(clip['path']).resolve()
         clip['video_url'] = '/videos/' + quote(path.relative_to(output).as_posix(), safe='/') if path.is_relative_to(output) else None
         candidate = db.get('candidates', clip['candidate_id'])
-        clip['editor_job'] = 'auto-' + candidate['id']
+        clip['editor_job'] = path.parent.name
         clip['editor_index'] = clip['qa'].get('editor_index')
     publishing = [{k: v for k, v in p.items() if k != 'request'} for p in db.list('publishing')]
     from .health import system_health
@@ -238,6 +245,47 @@ def approve(clip_id: str, body: Approval):
         raise HTTPException(400, 'Clip failed quality checks')
     db.update('clips', clip_id, approved=int(body.approved))
     return db.get('clips', clip_id)
+
+
+@router.patch('/clips/{clip_id}')
+def edit_clip_text(clip_id: str, body: ClipText):
+    db = store()
+    clip = db.get('clips', clip_id)
+    if not clip:
+        raise HTTPException(404, 'Clip not found')
+    if any(p['clip_id'] == clip_id and p['state'] not in {'draft', 'failed', 'blocked'} for p in db.list('publishing')):
+        raise HTTPException(400, 'Resolve active publishing before editing metadata')
+    candidate = db.get('candidates', clip['candidate_id'])
+    source = db.authorized_source(candidate['source_id'])
+    attribution = f"\nSource: {source['creator'] or source['name']} — {candidate['url']}"
+    descriptions = {'youtube': body.youtube_description + attribution, 'tiktok': body.tiktok_description + attribution}
+    db.update('clips', clip_id, title=body.title, description=descriptions['youtube'], approved=0,
+              qa={**clip['qa'], 'descriptions': descriptions})
+    return {'saved': True, 'requires_approval': True}
+
+
+@router.post('/clips/{clip_id}/regenerate')
+def regenerate(clip_id: str):
+    import json
+    db = store()
+    active = next((j for j in db.list('jobs') if j['data'].get('replacement_clip') == clip_id and j['state'] in {'queued', 'running'}), None)
+    if active:
+        return {'job_id': active['id'], 'queued': True}
+    clip = db.get('clips', clip_id)
+    if not clip or not clip['qa'].get('metadata_path'):
+        raise HTTPException(404, 'Clip editor metadata not found')
+    if any(p['clip_id'] == clip_id and p['state'] not in {'draft', 'failed', 'blocked'} for p in db.list('publishing')):
+        raise HTTPException(400, 'Resolve active publishing before regenerating')
+    candidate = db.get('candidates', clip['candidate_id'])
+    db.authorized_source(candidate['source_id'])
+    metadata = Path(clip['qa']['metadata_path'])
+    index = clip['qa']['editor_index']
+    moment = json.loads(metadata.read_text())['shorts'][index]
+    db.update('clips', clip_id, approved=0)
+    row_id = db.enqueue('finalize', {'candidate_id': candidate['id'], 'metadata': str(metadata), 'index': index,
+              'replacement_clip': clip_id, 'source_offset': clip['source_start'] - moment['start']},
+              'regenerate:' + clip_id + ':' + str(time.time_ns()), clip['run_id'])
+    return {'job_id': row_id, 'queued': True}
 
 
 @router.post('/clips/{clip_id}/publish')

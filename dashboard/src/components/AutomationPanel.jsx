@@ -38,6 +38,7 @@ export default function AutomationPanel() {
   const [schedule, setSchedule] = useState({});
   const [research, setResearch] = useState('');
   const [draftSettings, setDraftSettings] = useState(null);
+  const [textEdits, setTextEdits] = useState({});
   const load = useCallback(async () => {
     const next = await api('/state');
     setData(next);
@@ -122,7 +123,15 @@ export default function AutomationPanel() {
         <div className="flex flex-wrap gap-2"><button className={button} disabled={busy || !clip.qa.passed} onClick={() => act(() => api(`/clips/${clip.id}/approve`, 'POST', { approved: !clip.approved }))}>{clip.approved ? 'Revoke approval' : 'Approve'}</button>
           {clip.video_url && <a className={button} href={getApiUrl(clip.video_url)} download>Download</a>}
           {clip.editor_index != null && <a className={button} href={`?editorJob=${encodeURIComponent(clip.editor_job)}&clip=${clip.editor_index}`}>Edit captions & framing</a>}
+          <button className={button} onClick={() => setTextEdits({ ...textEdits, [clip.id]: { title: clip.title,
+            youtube_description: (clip.qa.descriptions?.youtube || clip.description).split('\nSource:')[0],
+            tiktok_description: (clip.qa.descriptions?.tiktok || clip.description).split('\nSource:')[0] } })}>Edit titles & descriptions</button>
+          <button className={button} disabled={busy} onClick={() => act(() => api(`/clips/${clip.id}/regenerate`, 'POST', {}), 'Regeneration queued with current caption and branding settings. Reapproval is required.')}>Regenerate</button>
         </div>
+        {textEdits[clip.id] && <form className="space-y-3" onSubmit={e => { e.preventDefault(); act(async () => { await api(`/clips/${clip.id}`, 'PATCH', textEdits[clip.id]); const next = { ...textEdits }; delete next[clip.id]; setTextEdits(next); }, 'Metadata saved; approval required.'); }}>
+          {[['title', 'Video title'], ['youtube_description', 'YouTube description'], ['tiktok_description', 'TikTok description']].map(([key, label]) => <Field key={key} label={label}><textarea className={input} required={key === 'title'} value={textEdits[clip.id][key]} onChange={e => setTextEdits({ ...textEdits, [clip.id]: { ...textEdits[clip.id], [key]: e.target.value } })} /></Field>)}
+          <button className={button} disabled={busy} type="submit">Save metadata</button>
+        </form>}
         <Field label="Schedule date and time (your local timezone)"><input type="datetime-local" className={input} value={schedule[clip.id] || ''} onChange={e => setSchedule({ ...schedule, [clip.id]: e.target.value })} /></Field>
         <div className="flex flex-wrap gap-2">{['youtube', 'tiktok'].filter(p => settings[`enable_${p}`]).map(platform => <button key={platform} className={button} disabled={busy || !clip.approved || clip.state !== 'ready'} onClick={() => act(() => api(`/clips/${clip.id}/publish`, 'POST', { platform, scheduled_at: schedule[clip.id] ? new Date(schedule[clip.id]).toISOString() : null }), 'Publishing request queued.')}>{schedule[clip.id] ? 'Schedule' : 'Draft'} · {platform}</button>)}</div>
       </article>)}</div>
@@ -135,6 +144,7 @@ export default function AutomationPanel() {
       <div className="flex flex-wrap gap-3"><button className={button} disabled={busy} onClick={() => act(async () => setAccounts((await api('/ghl/accounts')).accounts), 'GHL connection verified.')}>Test GHL connection</button><Badge>{data.configured.GHL_ACCESS_TOKEN ? 'Token configured on server' : 'Token missing'}</Badge><Badge>{settings.e2e_verified ? 'End-to-end verified' : 'Draft validation required'}</Badge></div>
       {['youtube', 'tiktok'].map(platform => <div key={platform} className="flex flex-wrap gap-3 items-center"><label className="text-sm flex gap-2"><input type="checkbox" checked={settings[`enable_${platform}`]} onChange={e => configure({ [`enable_${platform}`]: e.target.checked })} />{platform}</label><select aria-label={`${platform} account`} className={input + ' max-w-md'} value={settings.accounts[platform] || ''} onChange={e => configure({ accounts: { ...settings.accounts, [platform]: e.target.value } })}><option value="">Select an account</option>{accounts.filter(a => a.platform === platform && a.active).map(a => <option value={a.id} key={a.id}>{a.name || a.id}</option>)}</select></div>)}
       <p className="text-sm text-muted">Instagram is disabled. Emergency stop blocks new submissions; cancel existing schedules directly in GHL.</p>
+      <div className="grid sm:grid-cols-2 gap-4">{Object.entries(settings.accounts).filter(([, id]) => id).map(([platform, id]) => <Field label={`${platform} daily account limit`} key={id}><input className={input} type="number" min="1" max="100" defaultValue={settings.account_limits[id] || settings.post_limit} onBlur={e => { const value = Number(e.target.value); if (value !== (settings.account_limits[id] || settings.post_limit)) configure({ account_limits: { ...settings.account_limits, [id]: value } }); }} /></Field>)}</div>
       <button className={button} disabled={busy} onClick={() => act(() => api('/verify-launch', 'POST', {}), 'Drafts verified for all enabled platforms. Scheduling is available.')}>Verify draft path</button>
       <label className="flex gap-2 text-sm"><input type="checkbox" checked={settings.auto_publish} disabled={busy || !settings.e2e_verified || settings.publishing_stopped} onChange={e => configure({ auto_publish: e.target.checked })} />Automatically approve and schedule quality-passed clips within daily limits</label>
       {settings.publishing_stopped && <button className={button} onClick={() => configure({ publishing_stopped: false })}>Allow draft submissions again</button>}

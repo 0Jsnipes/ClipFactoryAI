@@ -29,6 +29,10 @@ export default defineConfig(({ mode }) => {
 ],
     },
     server: {
+      watch: {
+        usePolling: process.env.VITE_USE_POLLING === 'true',
+        interval: 1000,
+      },
       // Honor a harness/host-assigned port (e.g. preview tooling) when PORT is
       // set; otherwise fall back to Vite's default (5173).
       port: process.env.PORT ? Number(process.env.PORT) : undefined,
