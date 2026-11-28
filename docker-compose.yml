@@ -1,9 +1,10 @@
 services:
   backend:
+    init: true
     build: .
     container_name: openshorts-backend
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
       # Sign in with ChatGPT: OpenAI redirects the browser to 127.0.0.1:1455.
       - "127.0.0.1:1455:1455"
     volumes:
@@ -17,6 +18,7 @@ services:
     restart: unless-stopped
 
   frontend:
+    init: true
     build:
       context: .
       dockerfile: dashboard/Dockerfile
@@ -24,7 +26,7 @@ services:
     environment:
       - VITE_PROXY_BACKEND=http://backend:8000
     ports:
-      - "5175:5173"
+      - "127.0.0.1:5175:5173"
     volumes:
       - ./dashboard:/app
       - ./remotion:/remotion:ro
@@ -34,12 +36,13 @@ services:
       - backend
 
   renderer:
+    init: true
     build:
       context: .
       dockerfile: render-service/Dockerfile
     container_name: openshorts-renderer
     ports:
-      - "3100:3100"
+      - "127.0.0.1:3100:3100"
     volumes:
       - ./output:/output
     environment:
@@ -49,3 +52,21 @@ services:
     restart: unless-stopped
     depends_on:
       - backend
+
+  automation:
+    image: clipfactoryai-backend
+    init: true
+    command: ["python", "-m", "automation.worker"]
+    volumes:
+      - .:/app
+      - ./output:/app/output
+      - ./data:/app/data
+    environment:
+      - RENDER_SERVICE_URL=http://renderer:3100
+      - OPENSHORTS_CLIP_WORKERS=1
+      - MAX_CONCURRENT_JOBS=1
+    restart: unless-stopped
+    stop_grace_period: 45s
+    depends_on:
+      - backend
+      - renderer

@@ -39,7 +39,7 @@ export default defineConfig(({ mode }) => {
       proxy: {
         '/api': {
           target: backendTarget,
-          changeOrigin: true,
+          changeOrigin: false,
         },
         '/videos': {
           target: backendTarget,

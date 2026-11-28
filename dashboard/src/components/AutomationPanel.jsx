@@ -1,0 +1,164 @@
+import { useCallback, useEffect, useState } from 'react';
+import { getApiUrl } from '../config';
+
+const sections = ['Overview', 'Content Sources', 'Clips', 'Automation', 'Publishing', 'Analytics', 'Settings'];
+const button = 'px-3 py-2 rounded-lg border border-edge bg-surface hover:bg-white/10 text-sm disabled:opacity-40';
+const input = 'w-full rounded-lg bg-background border border-edge px-3 py-2 text-sm';
+const emptySource = { name: '', kind: 'url', url: '', creator: '', topic: '', permission: 'pending', permission_note: '', enabled: true };
+
+async function api(path, method = 'GET', body) {
+  const token = sessionStorage.getItem('clipfactory_admin_token');
+  const response = await fetch(getApiUrl('/api/automation' + path), {
+    method, headers: { 'Content-Type': 'application/json', ...(token ? { 'X-Automation-Token': token } : {}) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `Request failed (${response.status})`);
+  return data;
+}
+
+function Field({ label, children }) {
+  return <label className="flex flex-col gap-1.5 text-sm text-muted">{label}{children}</label>;
+}
+
+function Badge({ children }) {
+  return <span className="text-xs rounded border border-edge px-2 py-1 text-muted">{String(children).replaceAll('_', ' ')}</span>;
+}
+
+export default function AutomationPanel() {
+  const [section, setSection] = useState('Overview');
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [source, setSource] = useState(emptySource);
+  const [accounts, setAccounts] = useState([]);
+  const [score, setScore] = useState(0);
+  const [schedule, setSchedule] = useState({});
+  const [research, setResearch] = useState('');
+  const [draftSettings, setDraftSettings] = useState(null);
+  const load = useCallback(async () => {
+    const next = await api('/state');
+    setData(next);
+  }, []);
+  useEffect(() => {
+    let active = true;
+    const refresh = () => load().catch(e => { if (active) setError(e.message); });
+    refresh();
+    const interval = setInterval(refresh, 5000);
+    return () => { active = false; clearInterval(interval); };
+  }, [load]);
+  const act = async (action, message) => {
+    setBusy(true); setError(''); setNotice('');
+    try { await action(); await load(); setNotice(message || 'Saved.'); }
+    catch (e) { setError(e.message); }
+    finally { setBusy(false); }
+  };
+  const configure = patch => act(() => api('/settings', 'PATCH', patch));
+  if (!data) return <div className="p-8" role="status">{error || 'Loading production dashboard…'}</div>;
+  const settings = data.settings;
+  const formSettings = { ...settings, ...(draftSettings || {}) };
+  const workerOnline = data.worker_online;
+  const jobCount = data.jobs.filter(j => ['queued', 'running'].includes(j.state)).length;
+  const metricItems = [
+    ['Clips today', `${data.overview.generated_today} / ${data.overview.target}`],
+    ['Queued / processing', jobCount], ['Scheduled', data.overview.scheduled], ['Published', data.overview.published],
+    ['Failed jobs', data.overview.failed_jobs], ['AI estimate / reserved', `$${data.overview.estimated_or_reserved_usd.toFixed(3)}`],
+  ];
+  return <section className="max-w-7xl mx-auto p-4 md:p-8 text-fg space-y-6">
+    <div className="flex flex-wrap justify-between items-start gap-4">
+      <div><p className="text-xs tracking-widest uppercase text-primary mb-2">ClipFactory AI</p>
+        <h1 className="text-2xl font-semibold">Production control</h1>
+        <p className="text-sm text-muted mt-2">{settings.time} · {settings.timezone} · {workerOnline ? 'Worker online' : 'Worker offline'}</p></div>
+      <div className="flex flex-wrap gap-2">
+        <button className={button} disabled={busy} onClick={() => configure({ enabled: !settings.enabled })}>{settings.enabled ? 'Pause production' : 'Resume production'}</button>
+        <button className={button} disabled={busy || !settings.enabled} onClick={() => act(() => api('/run', 'POST', {}), 'Production run queued.')}>Run now</button>
+        <button className={`${button} text-red-400 border-red-500/30`} disabled={busy} onClick={() => act(() => api('/stop-publishing', 'POST', {}), 'Publishing stopped. Existing GHL schedules must be cancelled in GHL.')}>Emergency stop</button>
+      </div>
+    </div>
+    <nav aria-label="Production sections" className="flex overflow-x-auto border-b border-edge gap-5">
+      {sections.map(item => <button key={item} onClick={() => setSection(item)} aria-current={section === item ? 'page' : undefined}
+        className={`py-3 text-sm whitespace-nowrap border-b-2 ${section === item ? 'border-primary text-fg' : 'border-transparent text-muted'}`}>{item}</button>)}
+    </nav>
+    {error && <p role="alert" className="p-3 border border-red-500/30 rounded-lg text-red-300">{error}</p>}
+    {notice && <p role="status" className="text-sm text-primary">{notice}</p>}
+    {section === 'Overview' && <>
+      <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">{metricItems.map(([label, value]) => <div className="border border-edge bg-surface rounded-lg p-4" key={label}><p className="text-sm text-muted">{label}</p><p className="text-2xl font-semibold mt-3">{value}</p></div>)}</div>
+      <progress aria-label="Daily clip target" className="w-full accent-primary" max={data.overview.target} value={data.overview.generated_today} />
+      <div className="flex flex-wrap gap-3 text-sm text-muted"><Badge>{settings.auto_publish ? 'Auto publish enabled' : 'Public publishing disabled'}</Badge><Badge>{data.overview.free_disk_gb} GB free</Badge><Badge>{settings.concurrency} processing slot(s)</Badge></div>
+      <h2 className="text-lg font-medium">Daily production reports</h2>
+      {!data.runs.length && <p className="text-muted text-sm">Add an authorized source to begin. The daily target never overrides quality or permission checks.</p>}
+      {data.runs.map(run => <div key={run.id} className="border-b border-edge py-3 flex flex-wrap gap-3 justify-between text-sm"><span>{run.day}</span><Badge>{run.state}</Badge><span>{run.report.generated ?? '—'} clips · {run.report.shortfall ?? '—'} shortfall · {run.report.failed_jobs ?? 0} failed jobs</span></div>)}
+    </>}
+    {section === 'Content Sources' && <>
+      <h2 className="text-lg font-medium">Authorized content library</h2>
+      <form className="grid sm:grid-cols-2 gap-4 border border-edge rounded-lg p-4" onSubmit={e => { e.preventDefault(); act(async () => { await api('/sources', 'PUT', source); setSource(emptySource); }, 'Source saved.'); }}>
+        <Field label="Source name"><input className={input} required value={source.name} onChange={e => setSource({ ...source, name: e.target.value })} /></Field>
+        <Field label="Source type"><select className={input} value={source.kind} onChange={e => setSource({ ...source, kind: e.target.value })}>{['url', 'youtube', 'rss', 'podcast', 'local'].map(kind => <option key={kind}>{kind}</option>)}</select></Field>
+        <Field label="URL or approved local directory"><input className={input} required value={source.url} onChange={e => setSource({ ...source, url: e.target.value })} /></Field>
+        <Field label="Creator / attribution"><input className={input} value={source.creator} onChange={e => setSource({ ...source, creator: e.target.value })} /></Field>
+        <Field label="Topic"><input className={input} value={source.topic} onChange={e => setSource({ ...source, topic: e.target.value })} /></Field>
+        <Field label="Permission status"><select className={input} value={source.permission} onChange={e => setSource({ ...source, permission: e.target.value })}>{['pending', 'owned', 'licensed', 'partner', 'authorized', 'rejected'].map(p => <option key={p}>{p}</option>)}</select></Field>
+        <div className="sm:col-span-2"><Field label="Permission evidence / confirmation"><textarea className={input} required={source.permission !== 'pending' && source.permission !== 'rejected'} value={source.permission_note} onChange={e => setSource({ ...source, permission_note: e.target.value })} /></Field></div>
+        <button className={button} disabled={busy} type="submit">{source.id ? 'Update source' : 'Add source'}</button>
+      </form>
+      {data.sources.filter(s => s.enabled).map(item => <div key={item.id} className="flex flex-wrap items-center gap-3 border-b border-edge pb-3"><span className="flex-1 min-w-0"><strong>{item.name}</strong><p className="text-xs text-muted truncate">{item.url}</p></span><Badge>{item.permission}</Badge><button className={button} onClick={() => { const { created_at: _created, ...editable } = item; setSource({ ...editable, enabled: !!editable.enabled }); }}>Edit</button><button className={button} disabled={busy} onClick={() => act(() => api('/sources/' + item.id, 'DELETE', {}), 'Source disabled; history retained.')}>Remove</button></div>)}
+      <h2 className="text-lg font-medium">Optional AI research</h2><p className="text-sm text-muted">Suggestions stay pending until permission is verified.</p>
+      <div className="flex gap-2"><input aria-label="Research topic" className={input} value={research} onChange={e => setResearch(e.target.value)} placeholder="Topic to research" /><button className={button} disabled={busy || !research} onClick={() => act(() => api('/research', 'POST', { topic: research }), 'Suggestions added for review.')}>Research</button></div>
+      <h2 className="text-lg font-medium">Discovered videos & history</h2>{data.candidates.map(c => <div key={c.id} className="border-b border-edge py-3 text-sm"><div className="flex gap-3"><span className="flex-1">{c.title}</span><Badge>{c.state}</Badge><span>{Math.round(c.score)} predicted</span></div><p className="text-muted mt-1">{c.reason}</p></div>)}
+    </>}
+    {section === 'Clips' && <>
+      <Field label={`Minimum predicted engagement score: ${score}`}><input className="w-64" type="range" min="0" max="100" value={score} onChange={e => setScore(Number(e.target.value))} /></Field>
+      <p className="text-sm text-muted">Scores are estimates. Every clip must pass technical and context checks before publishing.</p>
+      {!data.clips.length && <p className="text-muted">Finished clips will appear here.</p>}
+      <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-5">{data.clips.filter(c => c.score >= score).map(clip => <article key={clip.id} className="border border-edge rounded-lg p-4 space-y-3">
+        {clip.video_url && <video controls preload="none" src={getApiUrl(clip.video_url)} className="w-full max-h-80 bg-black rounded-lg" />}
+        <h2 className="font-medium">{clip.title}</h2><div className="flex gap-2"><Badge>{clip.state}</Badge><Badge>{clip.score} predicted</Badge></div><p className="text-sm text-muted">{clip.reason}</p>
+        {!!clip.qa.reasons.length && <p className="text-sm text-red-300">{clip.qa.reasons.join(', ')}</p>}
+        <p className="text-xs text-muted">{clip.qa.semantic_review?.reason}</p>
+        <div className="flex flex-wrap gap-2"><button className={button} disabled={busy || !clip.qa.passed} onClick={() => act(() => api(`/clips/${clip.id}/approve`, 'POST', { approved: !clip.approved }))}>{clip.approved ? 'Revoke approval' : 'Approve'}</button>
+          {clip.video_url && <a className={button} href={getApiUrl(clip.video_url)} download>Download</a>}
+        </div>
+        <Field label="Schedule date and time (your local timezone)"><input type="datetime-local" className={input} value={schedule[clip.id] || ''} onChange={e => setSchedule({ ...schedule, [clip.id]: e.target.value })} /></Field>
+        <div className="flex flex-wrap gap-2">{['youtube', 'tiktok'].filter(p => settings[`enable_${p}`]).map(platform => <button key={platform} className={button} disabled={busy || !clip.approved || clip.state !== 'ready'} onClick={() => act(() => api(`/clips/${clip.id}/publish`, 'POST', { platform, scheduled_at: schedule[clip.id] ? new Date(schedule[clip.id]).toISOString() : null }), 'Publishing request queued.')}>{schedule[clip.id] ? 'Schedule' : 'Draft'} · {platform}</button>)}</div>
+      </article>)}</div>
+    </>}
+    {section === 'Automation' && <>
+      <h2 className="text-lg font-medium">Persistent job queue</h2><p className="text-sm text-muted">Pause stops new production jobs. Work already processing finishes safely.</p>
+      {data.jobs.map(job => <div key={job.id} className="flex flex-wrap gap-3 items-center border-b border-edge py-3 text-sm"><span className="flex-1">{job.kind} · {job.id.slice(0, 8)}</span><Badge>{job.state}</Badge><span className="text-muted">Attempt {job.attempts}</span>{job.error && <span className="text-red-300">{job.error}</span>}{job.state === 'failed' && <button className={button} disabled={busy} onClick={() => act(() => api(`/jobs/${job.id}/retry`, 'POST', {}))}>Retry</button>}</div>)}
+    </>}
+    {section === 'Publishing' && <>
+      <div className="flex flex-wrap gap-3"><button className={button} disabled={busy} onClick={() => act(async () => setAccounts((await api('/ghl/accounts')).accounts), 'GHL connection verified.')}>Test GHL connection</button><Badge>{data.configured.GHL_ACCESS_TOKEN ? 'Token configured on server' : 'Token missing'}</Badge><Badge>{settings.e2e_verified ? 'End-to-end verified' : 'Draft validation required'}</Badge></div>
+      {['youtube', 'tiktok'].map(platform => <div key={platform} className="flex flex-wrap gap-3 items-center"><label className="text-sm flex gap-2"><input type="checkbox" checked={settings[`enable_${platform}`]} onChange={e => configure({ [`enable_${platform}`]: e.target.checked })} />{platform}</label><select aria-label={`${platform} account`} className={input + ' max-w-md'} value={settings.accounts[platform] || ''} onChange={e => configure({ accounts: { ...settings.accounts, [platform]: e.target.value } })}><option value="">Select an account</option>{accounts.filter(a => a.platform === platform && a.active).map(a => <option value={a.id} key={a.id}>{a.name || a.id}</option>)}</select></div>)}
+      <p className="text-sm text-muted">Instagram is disabled. Emergency stop blocks new submissions; cancel existing schedules directly in GHL.</p>
+      {settings.publishing_stopped && <button className={button} onClick={() => configure({ publishing_stopped: false })}>Allow draft submissions again</button>}
+      <h2 className="text-lg font-medium">Publishing calendar & queue</h2>
+      {!data.publishing.length && <p className="text-muted text-sm">No drafts or schedules yet. Approve a finished clip in Clips to create one.</p>}
+      {data.publishing.map(post => <div key={post.id} className="border-b border-edge py-3 flex flex-wrap gap-3 text-sm items-center"><span className="flex-1">{post.platform} · {post.schedule_at ? new Date(post.schedule_at).toLocaleString() : 'Draft'}</span><Badge>{post.state}</Badge>{post.error && <span className="text-red-300">{post.error}</span>}{post.remote_id && <button className={button} disabled={busy} onClick={() => act(() => api(`/publishing/${post.id}/sync`, 'POST', {}))}>Sync status</button>}{post.state === 'unknown' && <span className="text-amber-300">Check GHL before taking further action. No automatic retry.</span>}</div>)}
+    </>}
+    {section === 'Analytics' && <>
+      <h2 className="text-lg font-medium">Performance & operating costs</h2>
+      <p className="text-sm text-muted">Engagement metrics remain unavailable until supported analytics are synchronized. Unavailable values are never counted as zero.</p>
+      <div className="grid grid-cols-2 md:grid-cols-5 gap-3">{['Views', 'Likes', 'Comments', 'Shares', 'Retention'].map(metric => <div className="border border-edge p-4 rounded-lg" key={metric}><p className="text-muted text-sm">{metric}</p><p className="mt-2">Unavailable</p></div>)}</div>
+      <p className="text-sm text-muted">Selection weights adjust only after at least ten measured publications per source.</p>
+      {data.costs.map(cost => <div key={cost.id} className="flex justify-between border-b border-edge py-3 text-sm"><span>{cost.day} · {cost.job_id.slice(0, 8)}</span><span>{cost.actual_usd == null ? `Reserved $${cost.reserved_usd.toFixed(3)}; actual unavailable` : `Estimated $${cost.actual_usd.toFixed(5)}`}</span></div>)}
+    </>}
+    {section === 'Settings' && <>
+      <h2 className="text-lg font-medium">Production configuration</h2>
+      <form className="grid md:grid-cols-2 gap-4" onSubmit={e => { e.preventDefault(); act(async () => { await api('/settings', 'PATCH', draftSettings || {}); setDraftSettings(null); }); }}>
+        {[
+          ['time', 'Daily start time', 'time'], ['timezone', 'Timezone', 'text'], ['daily_target', 'Daily clip target', 'number'],
+          ['post_limit', 'Daily posts per account', 'number'], ['concurrency', 'Concurrent processing jobs (1–4)', 'number'],
+          ['daily_budget_usd', 'Daily AI spending limit (USD)', 'number'], ['ai_reservation_usd', 'Maximum reserved per AI operation (USD)', 'number'],
+          ['min_score', 'Minimum predicted score', 'number'], ['min_free_gb', 'Minimum free disk (GB)', 'number'],
+          ['retention_days', 'Temporary artifact retention (days)', 'number'], ['branding', 'Brand name', 'text'], ['caption_template', 'Caption template', 'text'],
+        ].map(([key, label, type]) => <Field key={key} label={label}><input className={input} type={type} step={type === 'number' ? 'any' : undefined} value={formSettings[key]} onChange={e => setDraftSettings({ ...(draftSettings || {}), [key]: type === 'number' ? Number(e.target.value) : e.target.value })} /></Field>)}
+        <Field label="Preferred niches (comma separated)"><input className={input} value={(formSettings.niches || settings.niches).join(', ')} onChange={e => setDraftSettings({ ...(draftSettings || {}), niches: e.target.value.split(',').map(s => s.trim()) })} /></Field>
+        <button type="submit" className={button} disabled={busy}>Save configuration</button>
+      </form>
+      <p className="text-sm text-muted">Provider and storage credentials are read from server environment files. Restart services after changing credentials.</p>
+      <div className="flex flex-wrap gap-2">{Object.entries(data.configured).map(([key, present]) => <Badge key={key}>{key}: {present ? 'configured' : 'missing'}</Badge>)}</div>
+      <button className={button} disabled={busy} onClick={() => act(() => api('/backup', 'POST', {}), 'Database backup created.')}>Back up automation database</button>
+    </>}
+  </section>;
+}
