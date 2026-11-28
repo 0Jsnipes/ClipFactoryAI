@@ -9,16 +9,16 @@
     "build": "tsc --noEmit"
   },
   "dependencies": {
-    "@remotion/cli": "4.0.518",
-    "@remotion/google-fonts": "4.0.518",
-    "@remotion/layout-utils": "4.0.518",
-    "@remotion/lottie": "4.0.518",
-    "@remotion/media": "4.0.518",
-    "@remotion/player": "4.0.518",
+    "@remotion/cli": "4.0.547",
+    "@remotion/google-fonts": "4.0.547",
+    "@remotion/layout-utils": "4.0.547",
+    "@remotion/lottie": "4.0.547",
+    "@remotion/media": "4.0.547",
+    "@remotion/player": "4.0.547",
     "react": "^18.2.0",
     "react-dom": "^18.2.0",
-    "remotion": "4.0.518",
-    "zod": "^4.3.6"
+    "remotion": "4.0.547",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/react": "^18.2.64",
