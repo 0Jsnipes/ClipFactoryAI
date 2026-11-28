@@ -8,7 +8,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
-  const backendTarget = 'http://backend:8000'
+  const backendTarget = process.env.VITE_PROXY_BACKEND || env.VITE_PROXY_BACKEND || 'http://127.0.0.1:8000'
 
   return {
     plugins: [react()],

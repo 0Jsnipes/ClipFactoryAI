@@ -21,6 +21,8 @@ services:
       context: .
       dockerfile: dashboard/Dockerfile
     container_name: openshorts-frontend
+    environment:
+      - VITE_PROXY_BACKEND=http://backend:8000
     ports:
       - "5175:5173"
     volumes:
@@ -44,7 +46,6 @@ services:
       - REMOTION_BUNDLE_PATH=/app/remotion
       - OUTPUT_DIR=/output
       - PORT=3100
-      - VITE_PROXY_BACKEND=http://backend:8000
     restart: unless-stopped
     depends_on:
       - backend
