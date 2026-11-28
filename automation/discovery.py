@@ -7,10 +7,43 @@ from datetime import datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from xml.etree import ElementTree
+from urllib.parse import urlsplit, urlunsplit, parse_qs, parse_qsl, urlencode
+import re
 
 import httpx
 
 from ghl_autopilot import public_https
+
+
+def canonical_url(value):
+    if not str(value).startswith('https://'):
+        return str(Path(value).resolve())
+    public_https(value)
+    parts = urlsplit(value)
+    host = parts.hostname.lower()
+    if host in {'youtube.com', 'www.youtube.com', 'm.youtube.com', 'youtu.be', 'www.youtu.be'}:
+        video_id = None
+        if host.endswith('youtu.be'):
+            video_id = parts.path.strip('/').split('/')[0]
+        elif parts.path == '/watch':
+            video_id = parse_qs(parts.query).get('v', [None])[0]
+        elif parts.path.startswith(('/shorts/', '/embed/', '/live/')):
+            video_id = parts.path.strip('/').split('/')[1]
+        if video_id and re.fullmatch(r'[A-Za-z0-9_-]{11}', video_id):
+            return 'https://www.youtube.com/watch?v=' + video_id
+    query = urlencode(sorted((k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+                              if not k.lower().startswith('utm_') and k.lower() not in {'fbclid', 'gclid'}))
+    return urlunsplit(('https', parts.netloc.lower(), parts.path, query, ''))
+
+
+def engagement_adjustment(indicators):
+    views = indicators.get('views')
+    if not isinstance(views, (int, float)) or views <= 0:
+        return 0
+    popularity = min(3, math.log10(max(1, views)) * 0.5)
+    likes = indicators.get('likes')
+    interaction = min(2, max(0, likes / views) * 40) if isinstance(likes, (int, float)) else 0
+    return popularity + interaction
 
 
 def parse_feed(text):
@@ -68,7 +101,20 @@ def discover(source):
             response.raise_for_status()
             return parse_feed(response.text)
     if source['kind'] == 'url':
-        return [{'url': url, 'title': source['name']}]
+        import yt_dlp
+        class Quiet:
+            def debug(self, _message): pass
+            def warning(self, _message): pass
+            def error(self, _message): pass
+        with yt_dlp.YoutubeDL({'quiet': True, 'no_warnings': True, 'skip_download': True, 'logger': Quiet()}) as downloader:
+            info = downloader.extract_info(url, download=False)
+        if info.get('is_live') or info.get('availability') in {'private', 'premium_only', 'subscriber_only'}:
+            return []
+        stamp = info.get('timestamp')
+        return [{'url': canonical_url(info.get('webpage_url') or url), 'title': info.get('title') or source['name'],
+                 'creator': info.get('channel') or info.get('uploader'), 'duration': info.get('duration'),
+                 'published_at': datetime.fromtimestamp(stamp).isoformat() if stamp else None,
+                 'engagement': {'views': info.get('view_count'), 'likes': info.get('like_count'), 'comments': info.get('comment_count')}}]
     # Only public, authorized channels. No cookies, access-control workarounds or login.
     result = subprocess.run([sys.executable, '-m', 'yt_dlp', '--flat-playlist', '--playlist-end', '30',
                              '--dump-single-json', '--skip-download', '--no-warnings', url],

@@ -1,6 +1,7 @@
 import pytest
 
 from automation.discovery import parse_feed, ranking_score
+from automation.discovery import canonical_url, engagement_adjustment
 
 
 def test_feed_only_returns_video_enclosures_and_tracks_attribution():
@@ -22,3 +23,15 @@ def test_feedback_requires_sufficient_samples():
 def test_feed_rejects_entities():
     with pytest.raises(ValueError):
         parse_feed('<!DOCTYPE x [<!ENTITY test "unsafe">]><rss/>')
+
+
+def test_youtube_aliases_and_tracking_parameters_share_one_identity():
+    expected = 'https://www.youtube.com/watch?v=p3fzPL49-rk'
+    assert canonical_url('https://youtu.be/p3fzPL49-rk?si=tracking') == expected
+    assert canonical_url('https://m.youtube.com/watch?v=p3fzPL49-rk&t=30&utm_source=feed') == expected
+    assert canonical_url('https://www.youtube.com/shorts/p3fzPL49-rk') == expected
+
+
+def test_engagement_unknown_does_not_become_a_zero_performance_penalty():
+    assert engagement_adjustment({}) == 0
+    assert 0 < engagement_adjustment({'views': 100000, 'likes': 3000}) <= 5
