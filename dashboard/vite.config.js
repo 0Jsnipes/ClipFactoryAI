@@ -8,7 +8,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
-  const backendTarget = env.VITE_PROXY_BACKEND || 'http://localhost:8000'
+  const backendTarget = 'http://backend:8000'
 
   return {
     plugins: [react()],
@@ -16,8 +16,17 @@ export default defineConfig(({ mode }) => {
       alias: {
         '@remotion-src': path.resolve(__dirname, '../remotion/src'),
       },
-      dedupe: ['react', 'react-dom', 'remotion', '@remotion/media',
-        '@remotion/media-utils', '@remotion/player', '@remotion/web-renderer', 'zod'],
+      dedupe: [
+  'react',
+  'react-dom',
+  'remotion',
+  '@remotion/lottie',
+  '@remotion/media',
+  '@remotion/media-utils',
+  '@remotion/player',
+  '@remotion/web-renderer',
+  'zod'
+],
     },
     server: {
       // Honor a harness/host-assigned port (e.g. preview tooling) when PORT is
@@ -44,3 +53,4 @@ export default defineConfig(({ mode }) => {
     }
   }
 })
+

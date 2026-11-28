@@ -44,6 +44,7 @@ services:
       - REMOTION_BUNDLE_PATH=/app/remotion
       - OUTPUT_DIR=/output
       - PORT=3100
+      - VITE_PROXY_BACKEND=http://backend:8000
     restart: unless-stopped
     depends_on:
       - backend

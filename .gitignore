@@ -28,6 +28,8 @@ output/
 
 # Secrets
 .env
+.env.local
+
 
 # Generated metadata
 *_metadata.json
