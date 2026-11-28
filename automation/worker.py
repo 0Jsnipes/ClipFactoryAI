@@ -103,6 +103,8 @@ class Producer:
                         continue
                     from .analytics import source_feedback
                     candidate = store.get('candidates', ranked['id'])
+                    from .discovery import engagement_adjustment
+                    score = min(100, score + engagement_adjustment(candidate['engagement']))
                     observed, mean = source_feedback(store, candidate['source_id'])
                     adjusted = ranking_score(score, observed, mean)
                     explanation = str(ranked.get('reason', ''))[:400]
@@ -143,7 +145,7 @@ class Producer:
             store.reserve_cost(run['day'], cost_key, settings['ai_reservation_usd'], settings['daily_budget_usd'])
             command = [sys.executable, 'main.py', '-o', str(out), '--keep-original',
                        '--min-clip-length', str(settings['min_duration']), '--max-clip-length', str(settings['max_duration']),
-                       '--num-clips', str(min(15, run['target'])), '--moment-prompt',
+                       '--num-clips', str(min(15, run['target'], int(job['data'].get('num_clips', 15)))), '--moment-prompt',
                        'Self-contained educational context, complete sentences and accurate storytelling. '
                        'Do not fabricate offers, promises, personal experiences or CTAs. Topics: ' + ', '.join(settings['niches'])]
             value = job['data'].get('local_input') or candidate['url']
@@ -212,11 +214,17 @@ class Producer:
                 'Write an accurate short title, a YouTube description and a TikTok description with relevant hashtags. '
                 'Do not claim to be the original creator or invent commentary. Return JSON '
                 '{"complete_sentence":true,"context_faithful":true,"reason":"...","title":"...",'
-                '"youtube_description":"...","tiktok_description":"..."}. '
-                'CLIP: ' + json.dumps(words) + '\nORIGINAL: ' + data.get('transcript', {}).get('text', '')[:150000])
+                '"youtube_description":"...","tiktok_description":"...","hook":"accurate opening hook, max 10 words",'
+                '"hook_accurate":true,"keywords":["words actually spoken"],'
+                '"editing_preset":"business|comedy|motivational|technology|interviews",'
+                '"commentary_accurate":false,"suggested_commentary":"optional accurate educational observation, not a quote"}. '
+                'Evaluate the separately labeled user commentary for support in the source; never attribute it to the speaker. '
+                'USER COMMENTARY: ' + json.dumps(settings.get('commentary_text', '')) +
+                '\nCLIP: ' + json.dumps(words) + '\nORIGINAL: ' + data.get('transcript', {}).get('text', '')[:150000])
             review_file.write_text(json.dumps(review))
-        semantic_ok = review.get('complete_sentence') is True and review.get('context_faithful') is True
+        semantic_ok = review.get('complete_sentence') is True and review.get('context_faithful') is True and review.get('hook_accurate', True) is True
         final_path = baked
+        plan = None
         if semantic_ok:
             render_cache = baked.with_suffix('.render' + suffix + '.json')
             state = json.loads(render_cache.read_text()) if render_cache.exists() else {}
@@ -225,17 +233,47 @@ class Producer:
             video = next(s for s in info['streams'] if s['codec_type'] == 'video')
             fps_num, fps_den = map(float, video['r_frame_rate'].split('/'))
             fps = fps_num / fps_den
-            style = {'fontFamily': 'Montserrat', 'fontSize': 48, 'fontColor': '#FFFFFF', 'highlightColor': '#FFDD00',
-                     'borderColor': '#000000', 'borderWidth': 3, 'bgColor': '#000000', 'bgOpacity': 0,
-                     'animation': 'word-highlight', 'template': settings['caption_template'], 'maxWords': 3}
-            subtitles = {'captions': words, 'position': 'bottom', 'x': 0.46, 'y': 0.70, 'maxWidthPct': 0.76, 'style': style}
+            from .editing import build_plan
+            framing_file = baked.with_suffix('.framing.json')
+            framing = json.loads(framing_file.read_text())
+            source_path = metadata.parent / framing['source']['file']
+            turns = []
+            if settings.get('active_speaker', True) and not framing.get('editedAt'):
+                from .speakers import analyze_speakers, apply_speaker_turns
+                from .presets import configured_presets
+                from .editing import select_preset
+                selected = select_preset(' '.join(w['text'] for w in words), settings.get('editing_preset', 'auto'))
+                hold = configured_presets(settings.get('editing_presets'))[selected]['speaker_hold']
+                activity_file = baked.with_suffix('.speaker-activity.json')
+                if activity_file.exists():
+                    turns = json.loads(activity_file.read_text())
+                else:
+                    turns = analyze_speakers(source_path, framing, words, hold_seconds=hold)
+                    activity_file.write_text(json.dumps(turns))
+                framing = apply_speaker_turns(framing, turns)
+            plan = build_plan(framing, words, review, settings, assets=store.list('licensed_assets'))
+            plan['speaker_turns'] = turns
+            subtitles = plan['subtitles']
+            # User EDL reordering/trimming is reviewed against the original context as well.
+            if [w['text'] for w in plan['output_words']] != [w['text'] for w in words]:
+                context = ask_json(store, job['id'] + ':edited-context:' + str(job['attempts']),
+                    'Check this edited sequence against the original for complete sentences and faithful context. '
+                    'Return JSON {"complete_sentence":true,"context_faithful":true,"reason":"..."}. '
+                    'EDITED: ' + json.dumps(plan['output_words']) + '\nORIGINAL: ' + data.get('transcript', {}).get('text', '')[:150000])
+                if context.get('complete_sentence') is not True or context.get('context_faithful') is not True:
+                    raise ValueError('edited_context_review_failed')
+                review['edited_context'] = context
+            baked.with_suffix('.edit-plan' + suffix + '.json').write_text(json.dumps(plan))
             with httpx.Client(timeout=60) as client:
                 if not state.get('render_id'):
                     response = client.post(renderer + '/render', json={'jobId': metadata.parent.name, 'clipIndex': index,
                         'props': {'videoUrl': '/videos/' + metadata.parent.name + '/' + quote(baked.name),
-                            'fps': fps, 'width': 1080, 'height': 1920, 'durationInFrames': round((end - start) * fps),
+                            'fps': fps, 'width': 1080, 'height': 1920, 'durationInFrames': plan['duration_frames'],
                             'subtitles': subtitles, 'branding': settings['branding'],
-                            'hook': {'text': moment.get('viral_hook_text') or review['title'],
+                            'sourceVideoUrl': '/videos/' + metadata.parent.name + '/' + quote(source_path.name),
+                            'framing': plan['framing'], 'effects': plan['effects'], 'productionMusic': plan['music'],
+                            'commentary': plan['commentary'],
+                            'hook': {'text': ' '.join((review.get('hook') or moment.get('viral_hook_text') or review['title']).split()[:10]),
                                 'position': 'top', 'size': 'M', 'entranceAnimation': 'fade', 'displayDurationSec': 3}}})
                     response.raise_for_status()
                     state['render_id'] = response.json()['renderId']
@@ -263,9 +301,12 @@ class Producer:
         qa['semantic_review'] = review
         qa['editor_index'] = index
         qa['metadata_path'] = str(metadata)
-        qa['captions'] = {'words': len(words), 'position': {'x': 0.46, 'y': 0.70}, 'max_words': 3,
-                          'font_size': 48, 'burned_in': semantic_ok}
-        qa['caption_readability'] = validate_captions(words)
+        profile = plan['profile'] if plan else {'font_size': 48, 'max_words': 3}
+        qa['captions'] = {'words': len(words), 'position': {'x': 0.46, 'y': 0.70}, 'max_words': profile['max_words'],
+                          'font_size': profile['font_size'], 'burned_in': semantic_ok}
+        qa['editing'] = {k: plan[k] for k in ('preset', 'silence_removed_seconds', 'licensed_assets', 'speaker_turns')} if plan else None
+        qa['caption_readability'] = validate_captions(plan['output_captions'] if plan else words,
+                font_size=profile['font_size'], max_words=profile['max_words'])
         qa['reasons'].extend(qa['caption_readability']['reasons'])
         if not semantic_ok:
             qa['reasons'].append('incomplete_sentence_or_misleading_context')
@@ -275,6 +316,10 @@ class Producer:
         attribution = f"\nSource: {source['creator'] or candidate['creator'] or source['name']} — {candidate['url']}"
         descriptions = {'youtube': str(review.get('youtube_description', '')) + attribution,
                         'tiktok': str(review.get('tiktok_description', '')) + attribution}
+        if plan:
+            credits = '\n'.join(a['attribution'] for a in plan['licensed_assets'] if a.get('attribution'))
+            if credits:
+                descriptions = {p: text + '\nMedia credits: ' + credits for p, text in descriptions.items()}
         row = {'run_id': job['run_id'], 'candidate_id': candidate['id'], 'path': str(final_path),
              'source_start': start + offset, 'source_end': end + offset, 'sha256': qa['sha256'], 'title': str(review.get('title', 'Clip'))[:100],
              'description': descriptions['youtube'], 'score': float(moment.get('virality_score', 0)),

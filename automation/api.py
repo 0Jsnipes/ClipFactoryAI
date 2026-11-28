@@ -70,6 +70,26 @@ class Research(BaseModel):
     topic: str = Field(min_length=1, max_length=300)
 
 
+class LicensedAsset(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    name: str = Field(min_length=1, max_length=200)
+    kind: str
+    path: str = Field(min_length=1, max_length=2048)
+    license_status: str = 'pending'
+    license_note: str = Field(default='', max_length=2000)
+    attribution: str = Field(default='', max_length=1000)
+    topics: list[str] = Field(default_factory=list, max_length=20)
+
+
+@router.put('/assets')
+def save_asset(body: LicensedAsset):
+    from .assets import register_asset
+    try:
+        return register_asset(store(), body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
 class Reconcile(BaseModel):
     remote_id: str = Field(min_length=1, max_length=200)
 
@@ -125,12 +145,15 @@ def state():
         clip['editor_job'] = path.parent.name
         clip['editor_index'] = clip['qa'].get('editor_index')
     publishing = [{k: v for k, v in p.items() if k != 'request'} for p in db.list('publishing')]
+    for post in publishing:
+        post['deferred_until'] = datetime.fromtimestamp(post['available_at'], timezone.utc).isoformat() if post['available_at'] > time.time() else None
     from .health import system_health
     generated = sum(datetime.fromtimestamp(c['created_at'], ZoneInfo(settings['timezone'])).date() == day and c['state'] != 'rejected' for c in clips)
     costs = [c for c in db.list('costs') if c['day'] == str(day)]
     return {'settings': settings, 'sources': db.list('sources'), 'candidates': db.list('candidates'),
             'clips': clips, 'jobs': db.list('jobs'), 'runs': db.list('runs'), 'publishing': publishing,
             'metrics': db.list('metrics'), 'account_analytics': db.list('account_analytics'),
+            'licensed_assets': db.list('licensed_assets'),
             'costs': costs, 'worker': db.get('worker_status', 'automation'),
             'worker_online': bool((db.get('worker_status', 'automation') or {}).get('heartbeat', 0) > time.time() - 30),
             'overview': {'generated_today': generated, 'target': settings['daily_target'],

@@ -21,7 +21,7 @@ def probe(path):
     return json.loads(result.stdout)
 
 
-def validate_captions(words, *, width=1080, height=1920, font_size=48, x=0.46, y=0.70, max_width=0.76):
+def validate_captions(words, *, width=1080, height=1920, font_size=48, x=0.46, y=0.70, max_width=0.76, max_words=3):
     from PIL import ImageFont
     font_path = Path('remotion/public/fonts/Montserrat-Variable.ttf')
     font = ImageFont.truetype(str(font_path), font_size) if font_path.exists() else ImageFont.load_default(size=font_size)
@@ -30,10 +30,21 @@ def validate_captions(words, *, width=1080, height=1920, font_size=48, x=0.46, y
         reasons.append('captions_missing')
     if x - max_width / 2 < 0.05 or x + max_width / 2 > 0.90 or not 0.10 <= y <= 0.80:
         reasons.append('captions_outside_safe_area')
-    for offset in range(0, len(words), 3):
-        text = ' '.join(str(word['text']) for word in words[offset:offset+3])
-        box = font.getbbox(text)
-        if box[2] - box[0] > width * max_width:
+    for offset in range(0, len(words), max_words):
+        block = [str(word['text']) for word in words[offset:offset+max_words]]
+        lines, line = 1, ''
+        too_wide = False
+        for word in block:
+            box = font.getbbox(word)
+            if box[2] - box[0] > width * max_width:
+                too_wide = True
+            candidate = (line + ' ' + word).strip()
+            box = font.getbbox(candidate)
+            if box[2] - box[0] > width * max_width:
+                lines += 1; line = word
+            else:
+                line = candidate
+        if too_wide or lines > 2:
             reasons.append('caption_block_too_wide')
             break
     if any(w['endMs'] - w['startMs'] < 40 or w['startMs'] < 0 for w in words):

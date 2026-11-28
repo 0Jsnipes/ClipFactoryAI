@@ -12,7 +12,9 @@ from zoneinfo import ZoneInfo
 AUTHORIZED = {'owned', 'licensed', 'partner', 'authorized'}
 TABLES = {'sources', 'candidates', 'runs', 'jobs', 'clips', 'publishing', 'metrics', 'costs', 'worker_status'}
 TABLES.add('account_analytics')
+TABLES.add('licensed_assets')
 JSON_FIELDS = {'data', 'qa', 'report', 'engagement', 'request', 'detail'}
+JSON_FIELDS.add('topics')
 
 
 def ident():
@@ -34,7 +36,10 @@ def defaults():
             'min_score': 70, 'min_duration': 20, 'max_duration': 60,
             'max_black_ratio': 0.1, 'max_silence_ratio': 0.3,
             'niches': ['business', 'entrepreneurship', 'AI', 'technology', 'motivation', 'podcast'],
-            'branding': 'ClipFactory AI', 'caption_template': 'classic', 'retention_days': 30}
+            'branding': 'ClipFactory AI', 'caption_template': 'classic', 'retention_days': 30,
+            'editing_preset': 'auto', 'editing_presets': {}, 'remove_silence': True,
+            'active_speaker': True, 'music_enabled': False, 'broll_enabled': False,
+            'music_volume': 0.16, 'music_ducked_volume': 0.035, 'commentary_text': ''}
 
 
 def due_day(now, settings):
@@ -127,6 +132,18 @@ class Store:
             raise ValueError('Invalid account limits')
         if not isinstance(new['niches'], list) or not all(isinstance(v, str) for v in new['niches']):
             raise ValueError('Invalid niches')
+        from .presets import configured_presets
+        profiles = configured_presets(new['editing_presets'])
+        if new['editing_preset'] not in {'auto', *profiles}:
+            raise ValueError('Unknown editing preset')
+        for key in ('remove_silence', 'active_speaker', 'music_enabled', 'broll_enabled'):
+            if type(new[key]) is not bool:
+                raise ValueError('Invalid editing toggle')
+        for key in ('music_volume', 'music_ducked_volume'):
+            if not isinstance(new[key], (int, float)) or not 0 <= new[key] <= 0.5:
+                raise ValueError('Invalid music volume')
+        if not isinstance(new['commentary_text'], str) or len(new['commentary_text']) > 240:
+            raise ValueError('Commentary must be at most 240 characters')
         with self.connect() as db:
             if any(key in patch and patch[key] != current[key] for key in ('accounts', 'enable_tiktok', 'enable_youtube')):
                 patch = {**patch, 'e2e_verified': False, 'auto_publish': False}
@@ -180,6 +197,8 @@ class Store:
 
     def add_candidate(self, source_id, candidate):
         source = self.authorized_source(source_id)
+        from .discovery import canonical_url
+        candidate = {**candidate, 'url': canonical_url(candidate['url'])}
         with self.connect() as db:
             row_id = ident()
             db.execute('INSERT OR IGNORE INTO candidates '
@@ -209,12 +228,16 @@ class Store:
             self.enqueue('discover', {}, 'discover:' + run_id, run_id, db)
         return self.get('runs', run_id)
 
-    def claim(self, owner, now=None, lease_seconds=120):
+    def claim(self, owner, now=None, lease_seconds=120, run_id=None):
         now = time.time() if now is None else now
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            row = db.execute("SELECT * FROM jobs WHERE (state='queued' AND available_at<=?) OR "
-                             "(state='running' AND lease_until<?) ORDER BY created_at LIMIT 1", (now, now)).fetchone()
+            sql = "SELECT * FROM jobs WHERE ((state='queued' AND available_at<=?) OR (state='running' AND lease_until<?))"
+            params = [now, now]
+            if run_id:
+                sql += ' AND run_id=?'
+                params.append(run_id)
+            row = db.execute(sql + ' ORDER BY created_at LIMIT 1', params).fetchone()
             if row is None:
                 return None
             db.execute("UPDATE jobs SET state='running',owner=?,lease_until=?,attempts=attempts+1 WHERE id=?",

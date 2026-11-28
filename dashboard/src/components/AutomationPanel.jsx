@@ -39,6 +39,8 @@ export default function AutomationPanel() {
   const [research, setResearch] = useState('');
   const [draftSettings, setDraftSettings] = useState(null);
   const [textEdits, setTextEdits] = useState({});
+  const [presetJson, setPresetJson] = useState('');
+  const [asset, setAsset] = useState({name:'',kind:'broll',path:'',license_status:'pending',license_note:'',attribution:'',topics:[]});
   const load = useCallback(async () => {
     const next = await api('/state');
     setData(next);
@@ -89,7 +91,7 @@ export default function AutomationPanel() {
       <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">{metricItems.map(([label, value]) => <div className="border border-edge bg-surface rounded-lg p-4" key={label}><p className="text-sm text-muted">{label}</p><p className="text-2xl font-semibold mt-3">{value}</p></div>)}</div>
       <progress aria-label="Daily clip target" className="w-full accent-primary" max={data.overview.target} value={data.overview.generated_today} />
       <div className="flex flex-wrap gap-3 text-sm text-muted"><Badge>{settings.auto_publish ? 'Auto publish enabled' : 'Public publishing disabled'}</Badge><Badge>{data.overview.free_disk_gb} GB free</Badge><Badge>{settings.concurrency} processing slot(s)</Badge></div>
-      {data.system_health && <p className="text-sm text-muted">{data.system_health.cpu_count} CPU threads · {data.system_health.ram_available_gb ?? 'Unknown'} GB RAM available · GPU: {data.system_health.gpu.available ? 'available' : 'unavailable in container'}</p>}
+      {data.system_health && <p className="text-sm text-muted">{data.system_health.cpu_count} CPU threads · {data.system_health.ram_available_gb ?? 'Unknown'} GB RAM available · GPU: {data.system_health.gpu.available ? `${data.system_health.gpu.name} · ${data.system_health.gpu.utilization_percent ?? '—'}% · ${data.system_health.gpu.vram_used_mb ?? '—'}/${data.system_health.gpu.vram_total_mb} MB VRAM` : 'unavailable in container'}</p>}
       <h2 className="text-lg font-medium">Daily production reports</h2>
       {!data.runs.length && <p className="text-muted text-sm">Add an authorized source to begin. The daily target never overrides quality or permission checks.</p>}
       {data.runs.map(run => <div key={run.id} className="border-b border-edge py-3 flex flex-wrap gap-3 justify-between text-sm"><span>{run.day}</span><Badge>{run.state}</Badge><span>{run.report.generated ?? '—'} clips · {run.report.shortfall ?? '—'} shortfall · {run.report.failed_jobs ?? 0} failed jobs</span></div>)}
@@ -120,6 +122,7 @@ export default function AutomationPanel() {
         <h2 className="font-medium">{clip.title}</h2><div className="flex gap-2"><Badge>{clip.state}</Badge><Badge>{clip.score} predicted</Badge></div><p className="text-sm text-muted">{clip.reason}</p>
         {!!clip.qa.reasons.length && <p className="text-sm text-red-300">{clip.qa.reasons.join(', ')}</p>}
         <p className="text-xs text-muted">{clip.qa.semantic_review?.reason}</p>
+        {clip.qa.editing && <p className="text-xs text-muted">{clip.qa.editing.preset} preset · {clip.qa.editing.silence_removed_seconds.toFixed(2)}s silence removed · {clip.qa.editing.speaker_turns.length} visual speaker turns</p>}
         <div className="flex flex-wrap gap-2"><button className={button} disabled={busy || !clip.qa.passed} onClick={() => act(() => api(`/clips/${clip.id}/approve`, 'POST', { approved: !clip.approved }))}>{clip.approved ? 'Revoke approval' : 'Approve'}</button>
           {clip.video_url && <a className={button} href={getApiUrl(clip.video_url)} download>Download</a>}
           {clip.editor_index != null && <a className={button} href={`?editorJob=${encodeURIComponent(clip.editor_job)}&clip=${clip.editor_index}`}>Edit captions & framing</a>}
@@ -175,8 +178,29 @@ export default function AutomationPanel() {
           ['retention_days', 'Temporary artifact retention (days)', 'number'], ['branding', 'Brand name', 'text'], ['caption_template', 'Caption template', 'text'],
         ].map(([key, label, type]) => <Field key={key} label={label}><input className={input} type={type} step={type === 'number' ? 'any' : undefined} value={formSettings[key]} onChange={e => setDraftSettings({ ...(draftSettings || {}), [key]: type === 'number' ? Number(e.target.value) : e.target.value })} /></Field>)}
         <Field label="Preferred niches (comma separated)"><input className={input} value={(formSettings.niches || settings.niches).join(', ')} onChange={e => setDraftSettings({ ...(draftSettings || {}), niches: e.target.value.split(',').map(s => s.trim()) })} /></Field>
+        <Field label="Editing preset"><select className={input} value={formSettings.editing_preset || 'auto'} onChange={e => setDraftSettings({...(draftSettings || {}),editing_preset:e.target.value})}>{['auto','business','comedy','motivational','technology','interviews'].map(name=><option key={name}>{name}</option>)}</select></Field>
+        <div className="flex flex-wrap gap-4">{[['remove_silence','Remove long pauses'],['active_speaker','Follow visual speaker activity'],['broll_enabled','Use relevant licensed B-roll'],['music_enabled','Use licensed music with speech ducking']].map(([key,label])=><label className="flex gap-2 text-sm" key={key}><input type="checkbox" checked={!!formSettings[key]} onChange={e=>setDraftSettings({...(draftSettings || {}),[key]:e.target.checked})}/>{label}</label>)}</div>
+        <Field label="Original commentary (optional, reviewed against each source)"><textarea className={input} maxLength={240} value={formSettings.commentary_text || ''} onChange={e=>setDraftSettings({...(draftSettings || {}),commentary_text:e.target.value})}/></Field>
         <button type="submit" className={button} disabled={busy}>Save configuration</button>
       </form>
+      <details className="border border-edge rounded-lg p-4"><summary className="cursor-pointer text-sm">Customize editing profiles</summary>
+        <p className="text-sm text-muted my-3">Override pause_ms, zoom, zoom_interval, font_size, max_words, template, highlight or speaker_hold per preset. Example: {`{"business":{"zoom":1.06,"pause_ms":700}}`}</p>
+        <textarea aria-label="Editing profile overrides" className={input+' font-mono min-h-32'} value={presetJson || JSON.stringify(settings.editing_presets || {},null,2)} onChange={e=>setPresetJson(e.target.value)}/>
+        <button className={button+' mt-3'} disabled={busy} onClick={()=>act(()=>api('/settings','PATCH',{editing_presets:JSON.parse(presetJson || '{}')}),'Editing profiles saved.')}>Save editing profiles</button>
+      </details>
+      <h2 className="text-lg font-medium">Licensed media library</h2>
+      <p className="text-sm text-muted">Register files under uploads. B-roll is selected by topic match; music is optional. Pending licenses are never used automatically.</p>
+      <form className="grid md:grid-cols-2 gap-4" onSubmit={e=>{e.preventDefault();act(async()=>{await api('/assets','PUT',asset);setAsset({name:'',kind:'broll',path:'',license_status:'pending',license_note:'',attribution:'',topics:[]});},'Licensed media registered.');}}>
+        <Field label="Asset name"><input className={input} required value={asset.name} onChange={e=>setAsset({...asset,name:e.target.value})}/></Field>
+        <Field label="Asset type"><select className={input} value={asset.kind} onChange={e=>setAsset({...asset,kind:e.target.value})}><option value="broll">B-roll</option><option value="music">Background music</option></select></Field>
+        <Field label="Local media path"><input className={input} required placeholder="uploads/assets/video.mp4" value={asset.path} onChange={e=>setAsset({...asset,path:e.target.value})}/></Field>
+        <Field label="Asset license status"><select className={input} value={asset.license_status} onChange={e=>setAsset({...asset,license_status:e.target.value})}>{['pending','owned','licensed','authorized','rejected'].map(p=><option key={p}>{p}</option>)}</select></Field>
+        <Field label="License evidence"><textarea className={input} value={asset.license_note} onChange={e=>setAsset({...asset,license_note:e.target.value})}/></Field>
+        <Field label="Media attribution"><input className={input} value={asset.attribution} onChange={e=>setAsset({...asset,attribution:e.target.value})}/></Field>
+        <Field label="Relevant topics (comma separated)"><input className={input} value={asset.topics.join(', ')} onChange={e=>setAsset({...asset,topics:e.target.value.split(',').map(s=>s.trim()).filter(Boolean)})}/></Field>
+        <button className={button} disabled={busy} type="submit">Register media</button>
+      </form>
+      {(data.licensed_assets || []).map(item=><div key={item.id} className="flex gap-3 text-sm border-b border-edge py-3"><span className="flex-1">{item.name} · {item.kind}</span><Badge>{item.license_status}</Badge></div>)}
       <p className="text-sm text-muted">Provider and storage credentials are read from server environment files. Restart services after changing credentials.</p>
       <div className="flex flex-wrap gap-2">{Object.entries(data.configured).map(([key, present]) => <Badge key={key}>{key}: {present ? 'configured' : 'missing'}</Badge>)}</div>
       <button className={button} disabled={busy} onClick={() => act(() => api('/backup', 'POST', {}), 'Database backup created.')}>Back up automation database</button>
