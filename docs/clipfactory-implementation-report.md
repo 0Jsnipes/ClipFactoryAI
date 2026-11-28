@@ -2,6 +2,8 @@
 
 Date: November 28, 2026 (America/New_York).
 
+**Historical first-phase report.** The storage/scope/GPU blockers below were subsequently resolved. See [the public launch verification report](clipfactory-public-launch-report.md) for the current measured results and remaining requirements.
+
 The local production path generated a real authorized clip and passed QA. **Launch is not complete:** media upload is blocked by the GHL token's permissions, so real clip drafts and public scheduling remain unverified. Automatic public publishing is disabled. Work stays on `feature/ghl-autopilot`, pending review; `main` was not changed.
 
 ## Implemented
