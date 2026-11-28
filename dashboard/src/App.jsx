@@ -1334,10 +1334,14 @@ function App() {
         )}
 
         {/* Main Workspace */}
-        <div className="flex-1 overflow-hidden relative">
+        <div className="flex-1 min-h-0 overflow-hidden relative">
 
           {/* View: Settings */}
-          {activeTab === 'automation' && <AutomationPanel />}
+          {activeTab === 'automation' && (
+            <div className="h-full overflow-y-auto custom-scrollbar">
+              <AutomationPanel />
+            </div>
+          )}
           {activeTab === 'settings' && (
             <div className="h-full overflow-y-auto custom-scrollbar p-8 max-w-2xl mx-auto animate-[fadeIn_0.3s_ease-out]">
               <div className="flex items-center justify-between mb-8">
