@@ -29,6 +29,7 @@ export default function AutomationPanel() {
   const [section, setSection] = useState('Overview');
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [source, setSource] = useState(emptySource);
@@ -40,10 +41,11 @@ export default function AutomationPanel() {
   const load = useCallback(async () => {
     const next = await api('/state');
     setData(next);
+    setLoadError('');
   }, []);
   useEffect(() => {
     let active = true;
-    const refresh = () => load().catch(e => { if (active) setError(e.message); });
+    const refresh = () => load().catch(e => { if (active) setLoadError(e.message); });
     refresh();
     const interval = setInterval(refresh, 5000);
     return () => { active = false; clearInterval(interval); };
@@ -55,7 +57,7 @@ export default function AutomationPanel() {
     finally { setBusy(false); }
   };
   const configure = patch => act(() => api('/settings', 'PATCH', patch));
-  if (!data) return <div className="p-8" role="status">{error || 'Loading production dashboard…'}</div>;
+  if (!data) return <div className="p-8" role="status">{loadError || error || 'Loading production dashboard…'}</div>;
   const settings = data.settings;
   const formSettings = { ...settings, ...(draftSettings || {}) };
   const workerOnline = data.worker_online;
@@ -80,12 +82,13 @@ export default function AutomationPanel() {
       {sections.map(item => <button key={item} onClick={() => setSection(item)} aria-current={section === item ? 'page' : undefined}
         className={`py-3 text-sm whitespace-nowrap border-b-2 ${section === item ? 'border-primary text-fg' : 'border-transparent text-muted'}`}>{item}</button>)}
     </nav>
-    {error && <p role="alert" className="p-3 border border-red-500/30 rounded-lg text-red-300">{error}</p>}
+    {(error || loadError) && <p role="alert" className="p-3 border border-red-500/30 rounded-lg text-red-300">{error || loadError}</p>}
     {notice && <p role="status" className="text-sm text-primary">{notice}</p>}
     {section === 'Overview' && <>
       <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">{metricItems.map(([label, value]) => <div className="border border-edge bg-surface rounded-lg p-4" key={label}><p className="text-sm text-muted">{label}</p><p className="text-2xl font-semibold mt-3">{value}</p></div>)}</div>
       <progress aria-label="Daily clip target" className="w-full accent-primary" max={data.overview.target} value={data.overview.generated_today} />
       <div className="flex flex-wrap gap-3 text-sm text-muted"><Badge>{settings.auto_publish ? 'Auto publish enabled' : 'Public publishing disabled'}</Badge><Badge>{data.overview.free_disk_gb} GB free</Badge><Badge>{settings.concurrency} processing slot(s)</Badge></div>
+      {data.system_health && <p className="text-sm text-muted">{data.system_health.cpu_count} CPU threads · {data.system_health.ram_available_gb ?? 'Unknown'} GB RAM available · GPU: {data.system_health.gpu.available ? 'available' : 'unavailable in container'}</p>}
       <h2 className="text-lg font-medium">Daily production reports</h2>
       {!data.runs.length && <p className="text-muted text-sm">Add an authorized source to begin. The daily target never overrides quality or permission checks.</p>}
       {data.runs.map(run => <div key={run.id} className="border-b border-edge py-3 flex flex-wrap gap-3 justify-between text-sm"><span>{run.day}</span><Badge>{run.state}</Badge><span>{run.report.generated ?? '—'} clips · {run.report.shortfall ?? '—'} shortfall · {run.report.failed_jobs ?? 0} failed jobs</span></div>)}
@@ -118,6 +121,7 @@ export default function AutomationPanel() {
         <p className="text-xs text-muted">{clip.qa.semantic_review?.reason}</p>
         <div className="flex flex-wrap gap-2"><button className={button} disabled={busy || !clip.qa.passed} onClick={() => act(() => api(`/clips/${clip.id}/approve`, 'POST', { approved: !clip.approved }))}>{clip.approved ? 'Revoke approval' : 'Approve'}</button>
           {clip.video_url && <a className={button} href={getApiUrl(clip.video_url)} download>Download</a>}
+          {clip.editor_index != null && <a className={button} href={`?editorJob=${encodeURIComponent(clip.editor_job)}&clip=${clip.editor_index}`}>Edit captions & framing</a>}
         </div>
         <Field label="Schedule date and time (your local timezone)"><input type="datetime-local" className={input} value={schedule[clip.id] || ''} onChange={e => setSchedule({ ...schedule, [clip.id]: e.target.value })} /></Field>
         <div className="flex flex-wrap gap-2">{['youtube', 'tiktok'].filter(p => settings[`enable_${p}`]).map(platform => <button key={platform} className={button} disabled={busy || !clip.approved || clip.state !== 'ready'} onClick={() => act(() => api(`/clips/${clip.id}/publish`, 'POST', { platform, scheduled_at: schedule[clip.id] ? new Date(schedule[clip.id]).toISOString() : null }), 'Publishing request queued.')}>{schedule[clip.id] ? 'Schedule' : 'Draft'} · {platform}</button>)}</div>
@@ -125,12 +129,14 @@ export default function AutomationPanel() {
     </>}
     {section === 'Automation' && <>
       <h2 className="text-lg font-medium">Persistent job queue</h2><p className="text-sm text-muted">Pause stops new production jobs. Work already processing finishes safely.</p>
-      {data.jobs.map(job => <div key={job.id} className="flex flex-wrap gap-3 items-center border-b border-edge py-3 text-sm"><span className="flex-1">{job.kind} · {job.id.slice(0, 8)}</span><Badge>{job.state}</Badge><span className="text-muted">Attempt {job.attempts}</span>{job.error && <span className="text-red-300">{job.error}</span>}{job.state === 'failed' && <button className={button} disabled={busy} onClick={() => act(() => api(`/jobs/${job.id}/retry`, 'POST', {}))}>Retry</button>}</div>)}
+      {data.jobs.map(job => <div key={job.id} className="flex flex-wrap gap-3 items-center border-b border-edge py-3 text-sm"><span className="flex-1">{job.kind} · {job.id.slice(0, 8)}</span><Badge>{job.state}</Badge><span className="text-muted">Attempt {job.attempts}</span>{job.data.diagnostic && <span>{job.data.diagnostic.stage}: {job.data.diagnostic.code}</span>}{job.error && <span className="text-red-300">{job.error}</span>}{job.state === 'failed' && <button className={button} disabled={busy} onClick={() => act(() => api(`/jobs/${job.id}/retry`, 'POST', {}))}>Retry</button>}</div>)}
     </>}
     {section === 'Publishing' && <>
       <div className="flex flex-wrap gap-3"><button className={button} disabled={busy} onClick={() => act(async () => setAccounts((await api('/ghl/accounts')).accounts), 'GHL connection verified.')}>Test GHL connection</button><Badge>{data.configured.GHL_ACCESS_TOKEN ? 'Token configured on server' : 'Token missing'}</Badge><Badge>{settings.e2e_verified ? 'End-to-end verified' : 'Draft validation required'}</Badge></div>
       {['youtube', 'tiktok'].map(platform => <div key={platform} className="flex flex-wrap gap-3 items-center"><label className="text-sm flex gap-2"><input type="checkbox" checked={settings[`enable_${platform}`]} onChange={e => configure({ [`enable_${platform}`]: e.target.checked })} />{platform}</label><select aria-label={`${platform} account`} className={input + ' max-w-md'} value={settings.accounts[platform] || ''} onChange={e => configure({ accounts: { ...settings.accounts, [platform]: e.target.value } })}><option value="">Select an account</option>{accounts.filter(a => a.platform === platform && a.active).map(a => <option value={a.id} key={a.id}>{a.name || a.id}</option>)}</select></div>)}
       <p className="text-sm text-muted">Instagram is disabled. Emergency stop blocks new submissions; cancel existing schedules directly in GHL.</p>
+      <button className={button} disabled={busy} onClick={() => act(() => api('/verify-launch', 'POST', {}), 'Drafts verified for all enabled platforms. Scheduling is available.')}>Verify draft path</button>
+      <label className="flex gap-2 text-sm"><input type="checkbox" checked={settings.auto_publish} disabled={busy || !settings.e2e_verified || settings.publishing_stopped} onChange={e => configure({ auto_publish: e.target.checked })} />Automatically approve and schedule quality-passed clips within daily limits</label>
       {settings.publishing_stopped && <button className={button} onClick={() => configure({ publishing_stopped: false })}>Allow draft submissions again</button>}
       <h2 className="text-lg font-medium">Publishing calendar & queue</h2>
       {!data.publishing.length && <p className="text-muted text-sm">No drafts or schedules yet. Approve a finished clip in Clips to create one.</p>}
@@ -138,6 +144,11 @@ export default function AutomationPanel() {
     </>}
     {section === 'Analytics' && <>
       <h2 className="text-lg font-medium">Performance & operating costs</h2>
+      <button className={button} disabled={busy} onClick={() => act(() => api('/analytics/sync', 'POST', {}), 'Supported GHL account analytics synchronized.')}>Sync GHL analytics</button>
+      {(data.account_analytics || []).map(account => <div className="border border-edge rounded-lg p-4 text-sm" key={account.id}>
+        <h3 className="font-medium">{account.platform} · Last 7 days</h3>
+        <div className="flex flex-wrap gap-4 mt-2">{['posts', 'impressions', 'likes', 'comments', 'followers'].map(metric => <span key={metric}>{metric}: {account.data.totals?.[metric] ?? 'Unavailable'}</span>)}</div>
+      </div>)}
       <p className="text-sm text-muted">Engagement metrics remain unavailable until supported analytics are synchronized. Unavailable values are never counted as zero.</p>
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">{['Views', 'Likes', 'Comments', 'Shares', 'Retention'].map(metric => <div className="border border-edge p-4 rounded-lg" key={metric}><p className="text-muted text-sm">{metric}</p><p className="mt-2">Unavailable</p></div>)}</div>
       <p className="text-sm text-muted">Selection weights adjust only after at least ten measured publications per source.</p>

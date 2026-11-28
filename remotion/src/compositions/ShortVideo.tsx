@@ -23,7 +23,7 @@ import { remapCaptions } from "../lib/edl";
  * 16:9 source (see ReframedVideo).
  */
 export const ShortVideo: React.FC<Record<string, unknown>> = (rawProps) => {
-  const { videoUrl, sourceVideoUrl, framing, subtitles, hook, effects } =
+  const { videoUrl, sourceVideoUrl, framing, subtitles, hook, effects, branding } =
     rawProps as unknown as ShortVideoProps;
   const { fps } = useVideoConfig();
 
@@ -87,6 +87,8 @@ export const ShortVideo: React.FC<Record<string, unknown>> = (rawProps) => {
 
       {/* Layer 6: Hook text overlay */}
       {hook && <HookOverlay config={hook} />}
+      {branding && <div style={{position: 'absolute', left: '10%', bottom: '12%', color: 'white',
+        fontFamily: 'sans-serif', fontSize: 22, opacity: 0.85, textShadow: '0 2px 4px #000'}}>{branding}</div>}
 
       {/* Layer 7: Background music (legacy single-track field). normalizeFraming
           migrates this into `audio[]` on load, so in practice this is null

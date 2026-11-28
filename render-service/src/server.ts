@@ -68,6 +68,7 @@ const renderRequestSchema = z.object({
     effects: z.any().nullable().optional(),
     sourceVideoUrl: z.string().nullable().optional(),
     framing: z.any().nullable().optional(),
+    branding: z.string().max(80).optional(),
   }),
 });
 
@@ -197,6 +198,7 @@ app.post("/render", (req, res) => {
         effects: props.effects ?? null,
         sourceVideoUrl: resolvedSourceVideoUrl,
         framing: resolvedFraming ?? null,
+        branding: props.branding,
       },
     }).catch((err) => {
       console.error(`[render] Unhandled error for ${renderId}:`, err);

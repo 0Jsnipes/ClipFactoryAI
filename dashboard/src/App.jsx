@@ -1285,7 +1285,7 @@ function App() {
               Take the tour
             </button>
 
-            {!aiReady && (
+            {!aiReady && activeTab !== 'automation' && (
               <button
                 onClick={() => setActiveTab('settings')}
                 className="text-xs text-amber-400 bg-amber-500/10 hover:bg-amber-500/20 px-3 py-1 rounded-full border border-amber-500/30 transition-colors flex items-center gap-1.5"

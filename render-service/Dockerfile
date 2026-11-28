@@ -16,6 +16,7 @@ RUN npm install
 
 COPY render-service/tsconfig.json ./
 COPY render-service/src/ ./src/
+COPY render-service/scripts/ ./scripts/
 
 # Copy remotion source for bundling
 COPY remotion/package.json /app/remotion/package.json

@@ -482,6 +482,7 @@ export interface FramingConfig {
 
 // --- Main composition props ---
 export interface ShortVideoProps {
+  branding?: string;
   videoUrl: string;
   durationInFrames: number;
   fps: number;
@@ -806,6 +807,7 @@ export const framingConfigSchema = z.object({
 });
 
 export const shortVideoPropsSchema = z.object({
+  branding: z.string().max(80).optional(),
   videoUrl: z.string(),
   durationInFrames: z.number().int().positive(),
   fps: z.number().positive(),
