@@ -220,8 +220,8 @@ export const requiredSourceSize = (
       for (const kf of clip.cameraKeyframes ?? []) {
         neededH = Math.max(neededH, needFor(outW, outH, kf));
       }
-      // No keyframes: the renderer center-crops at full height.
-      if (!clip.cameraKeyframes?.length) neededH = Math.max(neededH, outH);
+      // Native fill follows the selected face when explicit camera crops are absent.
+      if (!clip.cameraKeyframes?.length) neededH = Math.max(neededH, needForFace(outH, faceCropHeight(framing, clip, 0)));
       continue;
     }
 
