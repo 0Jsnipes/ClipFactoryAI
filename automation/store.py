@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 AUTHORIZED = {'owned', 'licensed', 'partner', 'authorized'}
 TABLES = {'sources', 'candidates', 'runs', 'jobs', 'clips', 'publishing', 'metrics', 'costs', 'worker_status'}
+TABLES.add('account_analytics')
 JSON_FIELDS = {'data', 'qa', 'report', 'engagement', 'request', 'detail'}
 
 
@@ -58,12 +59,17 @@ class Store:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             db.execute('PRAGMA journal_mode=WAL')
+            db.execute('BEGIN IMMEDIATE')
             version = db.execute('PRAGMA user_version').fetchone()[0]
             for migration in sorted((Path(__file__).parent / 'migrations').glob('*.sql')):
                 number = int(migration.name.split('_')[0])
                 if number > version:
-                    db.executescript('BEGIN IMMEDIATE;\n' + migration.read_text() +
-                                     f'\nPRAGMA user_version={number};\nCOMMIT;')
+                    # These migrations contain plain DDL, not triggers. Keep the version read,
+                    # DDL and version write in the same lock across API/worker startup.
+                    for statement in migration.read_text().split(';'):
+                        if statement.strip():
+                            db.execute(statement)
+                    db.execute(f'PRAGMA user_version={number}')
 
     @contextmanager
     def connect(self):
@@ -114,6 +120,8 @@ class Store:
         if not isinstance(new['niches'], list) or not all(isinstance(v, str) for v in new['niches']):
             raise ValueError('Invalid niches')
         with self.connect() as db:
+            if any(key in patch and patch[key] != current[key] for key in ('accounts', 'enable_tiktok', 'enable_youtube')):
+                patch = {**patch, 'e2e_verified': False, 'auto_publish': False}
             for key, value in patch.items():
                 db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', (key, json.dumps(value)))
         return self.settings()
@@ -217,6 +225,16 @@ class Store:
 
     def add_clip(self, row):
         with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            if row.get('run_id'):
+                target = db.execute('SELECT target FROM runs WHERE id=?', (row['run_id'],)).fetchone()[0]
+                count = db.execute("SELECT COUNT(*) FROM clips WHERE run_id=? AND state!='rejected'", (row['run_id'],)).fetchone()[0]
+                if count >= target:
+                    return None
+            overlap = db.execute('SELECT 1 FROM clips WHERE candidate_id=? AND source_start<? AND source_end>?',
+                                 (row['candidate_id'], row['source_end'], row['source_start'])).fetchone()
+            if overlap:
+                return None
             row = {'id': ident(), 'created_at': time.time(), **row}
             keys = tuple(row)
             values = [json.dumps(row[k]) if k in JSON_FIELDS else row[k] for k in keys]

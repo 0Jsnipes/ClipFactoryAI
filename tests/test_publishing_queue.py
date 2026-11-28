@@ -27,6 +27,7 @@ class FakeGHL:
     user = 'user'
     calls = 0
     ambiguous = False
+    status = 'draft'
 
     def create(self, body):
         self.calls += 1
@@ -35,7 +36,12 @@ class FakeGHL:
         return {'results': {'post': {'_id': 'remote', 'status': 'draft'}}}
 
     def post(self, post_id):
-        return {'results': {'post': {'_id': post_id, 'status': 'draft'}}}
+        return {'results': {'post': {'_id': post_id, 'status': self.status}}}
+
+    def update_post(self, post_id, body):
+        self.calls += 1
+        self.status = body['status']
+        return {'results': {'post': {'_id': post_id, 'status': self.status}}}
 
 
 def test_draft_is_persisted_once_and_remote_status_confirmed(ready):
@@ -87,3 +93,17 @@ def test_schedule_requires_verified_configuration(ready):
     store, clip = ready
     with pytest.raises(ValueError, match='verified'):
         queue_post(store, FakeGHL(), clip, 'youtube', datetime.now(timezone.utc) + timedelta(days=1))
+
+
+def test_verified_draft_is_updated_without_creating_duplicate_post(ready):
+    store, clip = ready
+    client = FakeGHL()
+    first = queue_post(store, client, clip, 'youtube')
+    submit_next(store, client)
+    with store.connect() as db:
+        db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', ('e2e_verified', 'true'))
+    scheduled = queue_post(store, client, clip, 'youtube', datetime.now(timezone.utc) + timedelta(days=1))
+    assert scheduled['id'] == first['id']
+    submit_next(store, client)
+    assert store.get('publishing', first['id'])['state'] == 'scheduled'
+    assert client.calls == 2

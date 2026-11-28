@@ -19,16 +19,25 @@ from ghl_autopilot import GHLClient, GHLError, public_https
 from .ai import ask_json
 from .discovery import discover, local_path, ranking_score
 from .media import caption_words, probe, validate_media
-from .publishing import queue_post, reconcile, recover_submissions, submit_next
+from .publishing import reconcile, recover_submissions, submit_next, schedule_automatic
 from .store import Store, due_day, ident
 
 OUTPUT = Path(os.getenv('OPENSHORTS_OUTPUT_DIR', 'output')).resolve()
 STOP = threading.Event()
 
 
-def run_process(command, timeout, env=None):
-    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+def run_process(command, timeout, env=None, diagnostic=None):
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                env=env, start_new_session=os.name != 'nt')
+    def read_markers():
+        import re
+        for raw in process.stdout:
+            line = raw.decode('utf-8', errors='replace').strip()
+            match = re.search(r'OPENSHORTS_(?:STAGE|FAILURE):([a-z_]+):([a-z_]+)', line)
+            if match and diagnostic:
+                diagnostic({'stage': match[1], 'code': match[2]})
+    reader = threading.Thread(target=read_markers, daemon=True)
+    reader.start()
     deadline = time.monotonic() + timeout
     try:
         while process.poll() is None:
@@ -92,7 +101,14 @@ class Producer:
                     score = float(ranked['score'])
                     if not 0 <= score <= 100:
                         continue
-                    store.update('candidates', ranked['id'], score=score, reason=str(ranked.get('reason', ''))[:500],
+                    from .analytics import source_feedback
+                    candidate = store.get('candidates', ranked['id'])
+                    observed, mean = source_feedback(store, candidate['source_id'])
+                    adjusted = ranking_score(score, observed, mean)
+                    explanation = str(ranked.get('reason', ''))[:400]
+                    if len(observed) >= 10:
+                        explanation += f' Historical adjustment {adjusted-score:+.1f} from {len(observed)} measured publications.'
+                    store.update('candidates', ranked['id'], score=adjusted, reason=explanation,
                                  topic=str(ranked.get('topic', ''))[:100])
         ranked = sorted([store.get('candidates', c['id']) for c in candidates], key=lambda c: c['score'], reverse=True)
         run = store.get('runs', job['run_id'])
@@ -132,7 +148,9 @@ class Producer:
             env = {**os.environ, 'OPENSHORTS_CLIP_WORKERS': '1', 'MAX_CONCURRENT_JOBS': '1',
                    'AUTOMATION_AI_MAX_USD': str(settings['ai_reservation_usd']),
                    'GEMINI_MODEL': os.getenv('GEMINI_MODEL', 'gemini-3.5-flash-lite')}
-            run_process(command, settings['job_timeout_seconds'], env)
+            def diagnostic(value):
+                store.update('jobs', job['id'], data={**job['data'], 'diagnostic': value})
+            run_process(command, settings['job_timeout_seconds'], env, diagnostic)
             metadata = sorted(out.glob('*_metadata.json'))
             if not metadata:
                 raise ValueError('pipeline_metadata_missing')
@@ -140,6 +158,8 @@ class Producer:
         saved = json.loads(done.read_text())
         metadata = out / saved['metadata']
         data = json.loads(metadata.read_text())
+        from .editor_bridge import write_editor_snapshot
+        write_editor_snapshot(metadata)
         cost = (data.get('cost_analysis') or {}).get('total_cost')
         if isinstance(cost, (int, float)):
             with store.connect() as db:
@@ -204,7 +224,8 @@ class Producer:
                     response = client.post(renderer + '/render', json={'jobId': metadata.parent.name, 'clipIndex': index,
                         'props': {'videoUrl': '/videos/' + metadata.parent.name + '/' + quote(baked.name),
                             'fps': fps, 'width': 1080, 'height': 1920, 'durationInFrames': round((end - start) * fps),
-                            'subtitles': subtitles, 'hook': {'text': moment.get('viral_hook_text') or review['title'],
+                            'subtitles': subtitles, 'branding': settings['branding'],
+                            'hook': {'text': moment.get('viral_hook_text') or review['title'],
                                 'position': 'top', 'size': 'M', 'entranceAnimation': 'fade', 'displayDurationSec': 3}}})
                     response.raise_for_status()
                     state['render_id'] = response.json()['renderId']
@@ -230,6 +251,8 @@ class Producer:
         qa = validate_media(final_path, min_duration=settings['min_duration'], max_duration=settings['max_duration'],
                             max_black_ratio=settings['max_black_ratio'], max_silence_ratio=settings['max_silence_ratio'])
         qa['semantic_review'] = review
+        qa['editor_index'] = index
+        qa['metadata_path'] = str(metadata)
         qa['captions'] = {'words': len(words), 'position': {'x': 0.46, 'y': 0.70}, 'max_words': 3,
                           'font_size': 48, 'burned_in': semantic_ok}
         if not semantic_ok:
@@ -344,10 +367,13 @@ def main():
                 submit_next(store, client)
                 if now - last_sync > 60:
                     reconcile(store, client)
+                    schedule_automatic(store, client)
                     finish_runs(store)
                     last_sync = now
                 if now - last_backup > 86400:
                     store.backup(store.path.parent / 'backups')
+                    from .maintenance import cleanup_temporary_files
+                    cleanup_temporary_files(store, OUTPUT)
                     last_backup = now
                 store.update('worker_status', 'automation', heartbeat=now,
                              detail={'owner': owner, 'active_jobs': len(futures), 'paused': not settings['enabled']})

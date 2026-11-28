@@ -32,7 +32,7 @@ def queue_post(store, client, clip_id, platform, scheduled_at=None):
     with store.connect() as db:
         db.execute('BEGIN IMMEDIATE')
         existing = db.execute('SELECT * FROM publishing WHERE clip_id=? AND account_id=?', (clip_id, account)).fetchone()
-        if existing:
+        if existing and (not scheduled_at or existing['state'] != 'draft'):
             return store.get('publishing', existing['id'])
         if scheduled_at:
             zone = ZoneInfo(settings['timezone'])
@@ -42,8 +42,12 @@ def queue_post(store, client, clip_id, platform, scheduled_at=None):
             count = sum(datetime.fromisoformat(r[0]).astimezone(zone).date() == day for r in scheduled)
             if count >= settings['account_limits'].get(account, settings['post_limit']):
                 raise ValueError('Daily account publishing limit reached')
-        row_id = ident()
-        db.execute('INSERT INTO publishing (id,clip_id,platform,account_id,schedule_at,request,created_at) VALUES (?,?,?,?,?,?,?)',
+        row_id = existing['id'] if existing else ident()
+        if existing:
+            db.execute("UPDATE publishing SET state='queued',schedule_at=?,request=?,error=NULL,available_at=0 WHERE id=?",
+                       (scheduled_at.isoformat(), json.dumps(body), row_id))
+        else:
+            db.execute('INSERT INTO publishing (id,clip_id,platform,account_id,schedule_at,request,created_at) VALUES (?,?,?,?,?,?,?)',
                    (row_id, clip_id, platform, account, scheduled_at.isoformat() if scheduled_at else None,
                     json.dumps(body), time.time()))
     return store.get('publishing', row_id)
@@ -93,7 +97,7 @@ def submit_next(store, client):
             return
         if settings['accounts'].get(row['platform']) != row['account_id'] or not clip['approved']:
             raise ValueError('Account or clip approval changed')
-        response = client.create(row['request'])
+        response = client.update_post(row['remote_id'], row['request']) if row['remote_id'] else client.create(row['request'])
         post = response.get('results', {}).get('post', {})
         remote_id = post.get('_id') or post.get('id')
         if not remote_id:
@@ -123,3 +127,43 @@ def reconcile(store, client):
                 sync_post(store, client, row)
             except GHLError as exc:
                 store.update('publishing', row['id'], error=str(exc))
+
+
+def schedule_automatic(store, client, now=None):
+    settings = store.settings()
+    if not settings['auto_publish'] or not settings['e2e_verified'] or settings['publishing_stopped']:
+        return
+    now = now or datetime.now(timezone.utc)
+    zone = ZoneInfo(settings['timezone'])
+    from datetime import timedelta
+    local = now.astimezone(zone)
+    for platform in ('youtube', 'tiktok'):
+        if not settings[f'enable_{platform}'] or not settings['accounts'].get(platform):
+            continue
+        account = settings['accounts'][platform]
+        limit = settings['account_limits'].get(account, settings['post_limit'])
+        posts = store.list('publishing')
+        used = {p['clip_id'] for p in posts if p['account_id'] == account and p['schedule_at']}
+        existing = [datetime.fromisoformat(p['schedule_at']).astimezone(zone) for p in posts
+                    if p['account_id'] == account and p['schedule_at'] and p['state'] not in {'cancelled', 'rejected'}]
+        today = [v for v in existing if v.date() == local.date()]
+        remaining = max(0, limit - len(today))
+        if not remaining:
+            continue
+        # Evenly distribute posts across 10:00–20:00 local time and respect a 10-minute lead.
+        slots = [local.replace(hour=10, minute=0, second=0, microsecond=0) + timedelta(hours=10 * i / max(1, limit))
+                 for i in range(limit)]
+        slots = [s for s in slots if s > local + timedelta(minutes=10) and not any(abs((s - v).total_seconds()) < 300 for v in today)]
+        for clip in sorted(store.list('clips'), key=lambda c: c['score'], reverse=True):
+            if not remaining or not slots:
+                break
+            if clip['id'] in used or clip['state'] != 'ready' or not clip['qa']['passed'] or clip['score'] < settings['min_score']:
+                continue
+            try:
+                candidate = store.get('candidates', clip['candidate_id'])
+                store.authorized_source(candidate['source_id'])
+                store.update('clips', clip['id'], approved=1)
+                queue_post(store, client, clip['id'], platform, slots.pop(0))
+                remaining -= 1
+            except ValueError:
+                continue

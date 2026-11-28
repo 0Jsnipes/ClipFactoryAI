@@ -129,14 +129,23 @@ class GHLClient:
         accounts = data.get("results", {}).get("accounts", [])
         # Never return OAuth tokens or arbitrary provider account metadata.
         return [{"id": a.get("_id") or a.get("id"), "platform": a.get("platform", ""),
-                 "name": a.get("name", ""), "active": a.get("active", True),
+                 "name": a.get("name", ""), "profile_id": a.get("profileId"),
+                 "active": a.get("active", not a.get("isExpired", False)),
                  "deleted": a.get("deleted", False)} for a in accounts]
 
     def create(self, body):
         return self.request("POST", self.prefix + "/posts", json=body)
 
+    def statistics(self, profile_ids, platforms):
+        return self.request('POST', '/social-media-posting/statistics', safe=True,
+                            params={'locationId': self.location},
+                            json={'profileIds': profile_ids, 'platforms': platforms})
+
     def post(self, post_id):
         return self.request("GET", self.prefix + "/posts/" + quote(post_id, safe=""), safe=True)
+
+    def update_post(self, post_id, body):
+        return self.request('PUT', self.prefix + '/posts/' + quote(post_id, safe=''), json=body)
 
     def upload(self, path):
         # Current documented media endpoint, 25 MB generic / 500 MB video maximum.

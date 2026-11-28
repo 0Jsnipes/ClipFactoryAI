@@ -67,6 +67,40 @@ class Reconcile(BaseModel):
     remote_id: str = Field(min_length=1, max_length=200)
 
 
+@router.post('/verify-launch')
+def verify_launch():
+    db = store()
+    settings = db.settings()
+    platforms = [p for p in ('youtube', 'tiktok') if settings[f'enable_{p}']]
+    if not platforms:
+        raise HTTPException(400, 'Enable at least one platform')
+    posts = db.list('publishing')
+    shared = None
+    client = GHLClient()
+    try:
+        for platform in platforms:
+            matching = [p for p in posts if p['platform'] == platform and p['account_id'] == settings['accounts'].get(platform)
+                        and p['remote_id'] and p['state'] == 'draft']
+            verified = set()
+            for row in matching:
+                if sync_post(db, client, row) == 'draft':
+                    clip = db.get('clips', row['clip_id'])
+                    if clip['qa']['passed'] and clip['approved'] and clip['media_url']:
+                        candidate = db.get('candidates', clip['candidate_id'])
+                        db.authorized_source(candidate['source_id'])
+                        verified.add(row['clip_id'])
+            shared = verified if shared is None else shared & verified
+        if not shared:
+            raise ValueError('The same approved clip needs a confirmed GHL draft for each enabled platform')
+        with db.connect() as conn:
+            conn.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', ('e2e_verified', 'true'))
+        return {'verified': True, 'clip_ids': sorted(shared), 'auto_publish': False}
+    except (ValueError, GHLError) as exc:
+        raise HTTPException(400, str(exc)) from None
+    finally:
+        client.close()
+
+
 @router.get('/state')
 def state():
     db = store()
@@ -78,12 +112,17 @@ def state():
     for clip in clips:
         path = Path(clip['path']).resolve()
         clip['video_url'] = '/videos/' + quote(path.relative_to(output).as_posix(), safe='/') if path.is_relative_to(output) else None
+        candidate = db.get('candidates', clip['candidate_id'])
+        clip['editor_job'] = 'auto-' + candidate['id']
+        clip['editor_index'] = clip['qa'].get('editor_index')
     publishing = [{k: v for k, v in p.items() if k != 'request'} for p in db.list('publishing')]
+    from .health import system_health
     generated = sum(datetime.fromtimestamp(c['created_at'], ZoneInfo(settings['timezone'])).date() == day and c['state'] != 'rejected' for c in clips)
     costs = [c for c in db.list('costs') if c['day'] == str(day)]
     return {'settings': settings, 'sources': db.list('sources'), 'candidates': db.list('candidates'),
             'clips': clips, 'jobs': db.list('jobs'), 'runs': db.list('runs'), 'publishing': publishing,
-            'metrics': db.list('metrics'), 'costs': costs, 'worker': db.get('worker_status', 'automation'),
+            'metrics': db.list('metrics'), 'account_analytics': db.list('account_analytics'),
+            'costs': costs, 'worker': db.get('worker_status', 'automation'),
             'worker_online': bool((db.get('worker_status', 'automation') or {}).get('heartbeat', 0) > time.time() - 30),
             'overview': {'generated_today': generated, 'target': settings['daily_target'],
                          'scheduled': sum(p['state'] == 'scheduled' for p in publishing),
@@ -91,6 +130,7 @@ def state():
                          'failed_jobs': sum(j['state'] == 'failed' for j in db.list('jobs')),
                          'estimated_or_reserved_usd': sum(c['actual_usd'] if c['actual_usd'] is not None else c['reserved_usd'] for c in costs),
                          'free_disk_gb': round(shutil.disk_usage(output).free / 1024 ** 3, 1)},
+            'system_health': system_health(output),
             'configured': {key: bool(os.getenv(key)) for key in ('GHL_ACCESS_TOKEN', 'GHL_LOCATION_ID', 'GHL_USER_ID',
                             'GEMINI_API_KEY', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_S3_BUCKET', 'S3_PUBLIC_BASE_URL')},
             'analytics_availability': {'views': None, 'likes': None, 'comments': None, 'shares': None, 'retention': None}}
@@ -170,6 +210,18 @@ def accounts():
     try:
         found = client.accounts()
         return {'connected': True, 'accounts': found}
+    except GHLError as exc:
+        raise HTTPException(502, str(exc)) from None
+    finally:
+        client.close()
+
+
+@router.post('/analytics/sync')
+def sync_analytics():
+    from .analytics import sync_analytics as sync
+    client = GHLClient()
+    try:
+        return {'accounts': sync(store(), client)}
     except GHLError as exc:
         raise HTTPException(502, str(exc)) from None
     finally:

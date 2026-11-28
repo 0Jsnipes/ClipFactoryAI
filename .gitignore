@@ -34,6 +34,7 @@ output/
 **/node_modules/
 **/dist/
 .pytest_cache/
+.playwright-mcp/
 data/
 *.sqlite*
 *.db

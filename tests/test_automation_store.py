@@ -56,3 +56,11 @@ def test_settings_reject_unsafe_or_invalid_configuration(tmp_path):
         store.configure({'enable_instagram': True})
     with pytest.raises(ValueError):
         store.configure({'auto_publish': True})
+
+
+def test_concurrent_first_start_applies_migrations_once(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    path = tmp_path / 'state.db'
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        stores = list(pool.map(lambda _: Store(path), range(4)))
+    assert all(s.settings()['daily_target'] == 100 for s in stores)
