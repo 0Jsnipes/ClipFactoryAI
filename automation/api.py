@@ -1,0 +1,249 @@
+import hmac
+import os
+import shutil
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import quote, urlparse
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
+
+from ghl_autopilot import GHLClient, GHLError, public_https, select_accounts
+from .store import Store
+from .publishing import queue_post, sync_post
+
+
+def local_admin(request: Request):
+    token = os.getenv('AUTOMATION_ADMIN_TOKEN')
+    if token:
+        if not hmac.compare_digest(request.headers.get('X-Automation-Token', ''), token):
+            raise HTTPException(401, 'Automation token required')
+    else:
+        host = urlparse('http://' + request.headers.get('host', '')).hostname
+        origin = urlparse(request.headers.get('origin', '')).hostname
+        if host not in {'localhost', '127.0.0.1', '::1', 'testserver'} or (origin and origin not in {'localhost', '127.0.0.1', '::1'}):
+            raise HTTPException(403, 'Local access required')
+        if request.headers.get('sec-fetch-site') == 'cross-site':
+            raise HTTPException(403, 'Cross-site automation access rejected')
+    if request.method in {'POST', 'PUT', 'PATCH', 'DELETE'} and 'application/json' not in request.headers.get('content-type', ''):
+        raise HTTPException(415, 'JSON content type required')
+
+
+router = APIRouter(prefix='/api/automation', tags=['ClipFactory automation'], dependencies=[Depends(local_admin)])
+
+
+def store():
+    return Store()
+
+
+class Source(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: str | None = None
+    name: str = Field(min_length=1, max_length=200)
+    kind: str
+    url: str = Field(min_length=1, max_length=2048)
+    creator: str = Field(default='', max_length=200)
+    topic: str = Field(default='', max_length=200)
+    permission: str = 'pending'
+    permission_note: str = Field(default='', max_length=2000)
+    enabled: bool = True
+
+
+class Approval(BaseModel):
+    approved: bool
+
+
+class Schedule(BaseModel):
+    platform: str
+    scheduled_at: datetime | None = None
+
+
+class Research(BaseModel):
+    topic: str = Field(min_length=1, max_length=300)
+
+
+class Reconcile(BaseModel):
+    remote_id: str = Field(min_length=1, max_length=200)
+
+
+@router.get('/state')
+def state():
+    db = store()
+    settings = db.settings()
+    from zoneinfo import ZoneInfo
+    day = datetime.now(timezone.utc).astimezone(ZoneInfo(settings['timezone'])).date()
+    clips = db.list('clips')
+    output = Path(os.getenv('OPENSHORTS_OUTPUT_DIR', 'output')).resolve()
+    for clip in clips:
+        path = Path(clip['path']).resolve()
+        clip['video_url'] = '/videos/' + quote(path.relative_to(output).as_posix(), safe='/') if path.is_relative_to(output) else None
+    publishing = [{k: v for k, v in p.items() if k != 'request'} for p in db.list('publishing')]
+    generated = sum(datetime.fromtimestamp(c['created_at'], ZoneInfo(settings['timezone'])).date() == day and c['state'] != 'rejected' for c in clips)
+    costs = [c for c in db.list('costs') if c['day'] == str(day)]
+    return {'settings': settings, 'sources': db.list('sources'), 'candidates': db.list('candidates'),
+            'clips': clips, 'jobs': db.list('jobs'), 'runs': db.list('runs'), 'publishing': publishing,
+            'metrics': db.list('metrics'), 'costs': costs, 'worker': db.get('worker_status', 'automation'),
+            'worker_online': bool((db.get('worker_status', 'automation') or {}).get('heartbeat', 0) > time.time() - 30),
+            'overview': {'generated_today': generated, 'target': settings['daily_target'],
+                         'scheduled': sum(p['state'] == 'scheduled' for p in publishing),
+                         'published': sum(p['state'] == 'published' for p in publishing),
+                         'failed_jobs': sum(j['state'] == 'failed' for j in db.list('jobs')),
+                         'estimated_or_reserved_usd': sum(c['actual_usd'] if c['actual_usd'] is not None else c['reserved_usd'] for c in costs),
+                         'free_disk_gb': round(shutil.disk_usage(output).free / 1024 ** 3, 1)},
+            'configured': {key: bool(os.getenv(key)) for key in ('GHL_ACCESS_TOKEN', 'GHL_LOCATION_ID', 'GHL_USER_ID',
+                            'GEMINI_API_KEY', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_S3_BUCKET', 'S3_PUBLIC_BASE_URL')},
+            'analytics_availability': {'views': None, 'likes': None, 'comments': None, 'shares': None, 'retention': None}}
+
+
+@router.patch('/settings')
+def configure(patch: dict):
+    try:
+        return store().configure(patch)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@router.post('/run')
+def run_now():
+    db = store()
+    from zoneinfo import ZoneInfo
+    day = datetime.now(ZoneInfo(db.settings()['timezone'])).date().isoformat()
+    return db.start_run(day, manual=True)
+
+
+@router.post('/stop-publishing')
+def stop_publishing():
+    return store().configure({'publishing_stopped': True, 'auto_publish': False})
+
+
+@router.post('/backup')
+def backup():
+    db = store()
+    return {'filename': db.backup(db.path.parent / 'backups').name}
+
+
+@router.put('/sources')
+def save_source(source: Source):
+    try:
+        if source.kind != 'local':
+            public_https(source.url)
+        else:
+            from .discovery import local_path
+            local_path(source.url)
+        return store().save_source(source.model_dump(exclude_none=True))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@router.delete('/sources/{source_id}')
+def remove_source(source_id: str):
+    db = store()
+    if not db.get('sources', source_id):
+        raise HTTPException(404, 'Source not found')
+    db.update('sources', source_id, enabled=0)
+    return {'removed': True, 'history_preserved': True}
+
+
+@router.post('/research')
+def research(body: Research):
+    from .ai import ask_json
+    db = store()
+    try:
+        result = ask_json(db, 'research:' + str(time.time_ns()),
+            'Suggest public YouTube channels or video RSS feeds for educational short clips about ' + body.topic +
+            '. Return JSON {"sources":[{"name":"...","url":"https://...","creator":"..."}]}. '
+            'Do not assert licensing permission. Suggestions require human verification.', research=True)
+        added = []
+        for source in result.get('sources', [])[:10]:
+            public_https(source['url'])
+            added.append(db.save_source({'name': source['name'], 'kind': 'youtube', 'url': source['url'],
+                         'creator': source.get('creator', ''), 'topic': body.topic, 'permission': 'pending'}))
+        return {'sources': added, 'permission': 'pending'}
+    except Exception:
+        raise HTTPException(502, 'Research failed; inspect provider configuration and budget') from None
+
+
+@router.get('/ghl/accounts')
+def accounts():
+    client = GHLClient()
+    try:
+        found = client.accounts()
+        return {'connected': True, 'accounts': found}
+    except GHLError as exc:
+        raise HTTPException(502, str(exc)) from None
+    finally:
+        client.close()
+
+
+@router.post('/clips/{clip_id}/approve')
+def approve(clip_id: str, body: Approval):
+    db = store()
+    clip = db.get('clips', clip_id)
+    if not clip:
+        raise HTTPException(404, 'Clip not found')
+    if body.approved and not clip['qa']['passed']:
+        raise HTTPException(400, 'Clip failed quality checks')
+    db.update('clips', clip_id, approved=int(body.approved))
+    return db.get('clips', clip_id)
+
+
+@router.post('/clips/{clip_id}/publish')
+def publish(clip_id: str, body: Schedule):
+    client = GHLClient()
+    try:
+        db = store()
+        selected = select_accounts(client.accounts(), db.settings()['accounts'])
+        if selected.get(body.platform) != db.settings()['accounts'].get(body.platform):
+            raise ValueError('Selected account must be connected')
+        return queue_post(db, client, clip_id, body.platform, body.scheduled_at)
+    except (ValueError, GHLError) as exc:
+        raise HTTPException(400, str(exc)) from None
+    finally:
+        client.close()
+
+
+@router.post('/jobs/{job_id}/retry')
+def retry(job_id: str):
+    db = store()
+    job = db.get('jobs', job_id)
+    if not job or job['state'] != 'failed':
+        raise HTTPException(400, 'Only failed production jobs may be retried')
+    db.update('jobs', job_id, state='queued', available_at=0, attempts=0, error=None)
+    return {'queued': True}
+
+
+@router.post('/publishing/{row_id}/sync')
+def sync(row_id: str):
+    db = store()
+    row = db.get('publishing', row_id)
+    if not row:
+        raise HTTPException(404, 'Post not found')
+    client = GHLClient()
+    try:
+        return {'status': sync_post(db, client, row)}
+    except (ValueError, GHLError) as exc:
+        raise HTTPException(400, str(exc)) from None
+    finally:
+        client.close()
+
+
+@router.post('/publishing/{row_id}/reconcile')
+def reconcile_unknown(row_id: str, body: Reconcile):
+    db = store()
+    row = db.get('publishing', row_id)
+    if not row or row['state'] != 'unknown':
+        raise HTTPException(400, 'Only ambiguous submissions need manual reconciliation')
+    client = GHLClient()
+    try:
+        response = client.post(body.remote_id)
+        post = response.get('results', {}).get('post', {})
+        expected = row['request']
+        if post.get('accountIds') != expected['accountIds'] or post.get('summary') != expected['summary']:
+            raise ValueError('Remote post does not match the queued request')
+        db.update('publishing', row_id, remote_id=body.remote_id, state='confirming')
+        return {'status': sync_post(db, client, db.get('publishing', row_id))}
+    except (ValueError, GHLError) as exc:
+        raise HTTPException(400, str(exc)) from None
+    finally:
+        client.close()

@@ -33,6 +33,7 @@ except ImportError:  # Optional until the app environment is upgraded.
     keyring = None
 
 load_dotenv()
+load_dotenv('.env.local')
 
 # Constants
 # Overridable so the app can run inside a read-only packaged bundle (e.g. a
@@ -672,6 +673,8 @@ async def lifespan(app: FastAPI):
         watchdog_task.cancel()
 
 app = FastAPI(lifespan=lifespan)
+from automation.api import router as automation_router
+app.include_router(automation_router)
 
 # Enable CORS for frontend
 app.add_middleware(

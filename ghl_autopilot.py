@@ -139,9 +139,9 @@ class GHLClient:
         return self.request("GET", self.prefix + "/posts/" + quote(post_id, safe=""), safe=True)
 
     def upload(self, path):
-        # Documented v2 media endpoint, 25 MB generic / 500 MB video maximum.
+        # Current documented media endpoint, 25 MB generic / 500 MB video maximum.
         if path.stat().st_size > 500 * 1024 * 1024:
             raise GHLError("ghl_media_too_large")
         with path.open("rb") as stream:
             return self.request("POST", "/medias/upload-file", data={"hosted": "false", "name": path.name},
-                                files={"file": (path.name, stream, "video/mp4")})
+                                files={"file": (path.name, stream, "video/mp4")}, headers={"Version": "v3"})

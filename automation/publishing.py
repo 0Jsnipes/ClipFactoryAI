@@ -1,0 +1,125 @@
+"""Durable outbox: persist intent before sending, reconcile uncertainty explicitly."""
+import json
+import time
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+from ghl_autopilot import GHLError, payload
+from .store import ident
+
+
+def queue_post(store, client, clip_id, platform, scheduled_at=None):
+    settings = store.settings()
+    if platform not in {'youtube', 'tiktok'} or not settings[f'enable_{platform}']:
+        raise ValueError('Platform is disabled')
+    if settings['publishing_stopped']:
+        raise ValueError('Publishing is stopped')
+    clip = store.get('clips', clip_id)
+    if not clip or not clip['approved'] or not clip['qa']['passed'] or clip['state'] != 'ready' or not clip['media_url']:
+        raise ValueError('Clip must be approved, uploaded and pass quality checks')
+    candidate = store.get('candidates', clip['candidate_id'])
+    store.authorized_source(candidate['source_id'])
+    account = settings['accounts'].get(platform)
+    if not account:
+        raise ValueError('Select an account first')
+    if scheduled_at:
+        if not settings['e2e_verified']:
+            raise ValueError('End-to-end path must be verified before scheduling')
+        if scheduled_at.tzinfo is None or scheduled_at <= datetime.now(timezone.utc):
+            raise ValueError('Schedule must be a future time with timezone')
+    description = clip['qa'].get('descriptions', {}).get(platform, clip['description'])
+    body = payload(platform, account, client.user, clip['media_url'], description, clip['title'], scheduled_at)
+    with store.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        existing = db.execute('SELECT * FROM publishing WHERE clip_id=? AND account_id=?', (clip_id, account)).fetchone()
+        if existing:
+            return store.get('publishing', existing['id'])
+        if scheduled_at:
+            zone = ZoneInfo(settings['timezone'])
+            day = scheduled_at.astimezone(zone).date()
+            scheduled = db.execute("SELECT schedule_at FROM publishing WHERE account_id=? AND schedule_at IS NOT NULL "
+                                   "AND state NOT IN ('cancelled','rejected')", (account,)).fetchall()
+            count = sum(datetime.fromisoformat(r[0]).astimezone(zone).date() == day for r in scheduled)
+            if count >= settings['account_limits'].get(account, settings['post_limit']):
+                raise ValueError('Daily account publishing limit reached')
+        row_id = ident()
+        db.execute('INSERT INTO publishing (id,clip_id,platform,account_id,schedule_at,request,created_at) VALUES (?,?,?,?,?,?,?)',
+                   (row_id, clip_id, platform, account, scheduled_at.isoformat() if scheduled_at else None,
+                    json.dumps(body), time.time()))
+    return store.get('publishing', row_id)
+
+
+def recover_submissions(store):
+    # A request may have reached HighLevel before the worker died. Never assume it failed.
+    with store.connect() as db:
+        db.execute("UPDATE publishing SET state='unknown',error='restart_during_submission' WHERE state='submitting'")
+
+
+def sync_post(store, client, row):
+    if not row['remote_id']:
+        raise ValueError('Remote post ID required for reconciliation')
+    data = client.post(row['remote_id'])
+    post = data.get('results', {}).get('post', {})
+    remote_id = post.get('_id') or post.get('id')
+    if remote_id != row['remote_id']:
+        raise GHLError('ghl_post_id_mismatch')
+    status = post.get('status')
+    if status not in {'draft', 'scheduled', 'published', 'failed', 'in_progress', 'in_review', 'deleted', 'notification_sent'}:
+        raise GHLError('ghl_unknown_post_status')
+    store.update('publishing', row['id'], state=status, error=None)
+    return status
+
+
+def submit_next(store, client):
+    settings = store.settings()
+    if settings['publishing_stopped']:
+        return
+    with store.connect() as db:
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute("SELECT id FROM publishing WHERE state='queued' AND available_at<=? ORDER BY created_at LIMIT 1",
+                         (time.time(),)).fetchone()
+        if row is None:
+            return
+        row_id = row['id']
+        db.execute("UPDATE publishing SET state='submitting',attempts=attempts+1 WHERE id=?", (row_id,))
+    row = store.get('publishing', row_id)
+    try:
+        clip = store.get('clips', row['clip_id'])
+        candidate = store.get('candidates', clip['candidate_id'])
+        store.authorized_source(candidate['source_id'])
+        settings = store.settings()
+        if settings['publishing_stopped'] or not settings[f"enable_{row['platform']}"]:
+            store.update('publishing', row_id, state='queued')
+            return
+        if settings['accounts'].get(row['platform']) != row['account_id'] or not clip['approved']:
+            raise ValueError('Account or clip approval changed')
+        response = client.create(row['request'])
+        post = response.get('results', {}).get('post', {})
+        remote_id = post.get('_id') or post.get('id')
+        if not remote_id:
+            raise GHLError('ghl_missing_post_id', ambiguous=True)
+        # Save remote ID before read-back so a read timeout can never trigger another create.
+        store.update('publishing', row_id, remote_id=remote_id, state='confirming')
+        sync_post(store, client, store.get('publishing', row_id))
+    except ValueError:
+        store.update('publishing', row_id, state='blocked', error='approval_or_configuration_changed')
+    except GHLError as exc:
+        current = store.get('publishing', row_id)
+        if current['remote_id']:
+            store.update('publishing', row_id, state='confirming', error=str(exc))
+        elif exc.ambiguous:
+            store.update('publishing', row_id, state='unknown', error=str(exc))
+        elif exc.retry_after and row['attempts'] < 5:
+            store.update('publishing', row_id, state='queued', error=str(exc),
+                         available_at=time.time() + max(exc.retry_after, 2 ** row['attempts']))
+        else:
+            store.update('publishing', row_id, state='failed', error=str(exc))
+
+
+def reconcile(store, client):
+    for row in store.list('publishing'):
+        if row['remote_id'] and row['state'] in {'confirming', 'scheduled', 'in_progress', 'in_review'}:
+            try:
+                sync_post(store, client, row)
+            except GHLError as exc:
+                store.update('publishing', row['id'], error=str(exc))
