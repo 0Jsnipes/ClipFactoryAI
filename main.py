@@ -2115,6 +2115,16 @@ def get_viral_clips(transcript_result, video_duration, max_retries=3,
         user_focus=user_focus,
     )
 
+    call_config = types.GenerateContentConfig(response_mime_type="application/json")
+    if os.getenv('AUTOMATION_AI_MAX_USD'):
+        from google import genai
+        from automation.budget import enforce_call_budget
+        enforce_call_budget(model_name, prompt, 8192, float(os.environ['AUTOMATION_AI_MAX_USD']))
+        client = genai.Client(api_key=ai.api_key, http_options=types.HttpOptions(timeout=120000,
+                             retry_options=types.HttpRetryOptions(attempts=1)))
+        call_config = types.GenerateContentConfig(response_mime_type="application/json", max_output_tokens=8192)
+        max_retries = 1
+
     last_error = None
     last_failure_code = 'provider_request_error'
     for attempt in range(1, max_retries + 1):
@@ -2123,7 +2133,7 @@ def get_viral_clips(transcript_result, video_duration, max_retries=3,
             response = client.models.generate_content(
                 model=model_name,
                 contents=prompt,
-                config=types.GenerateContentConfig(response_mime_type="application/json"),
+                config=call_config,
             )
             latency_ms = int(round((time.perf_counter() - call_started) * 1000))
 

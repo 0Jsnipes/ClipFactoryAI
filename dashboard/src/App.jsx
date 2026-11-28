@@ -19,6 +19,7 @@ import { getApiUrl } from './config';
 import { captureError, track, trackPageview } from './analytics';
 import { getPhase, setPhase, armNext, runTourPhase, stopTour, startTourFromHome, APP_SUPPORT_INDEX } from './lib/platformTour.js';
 import { readZernioError, parseZernioError } from './lib/zernioError';
+import AutomationPanel from './components/AutomationPanel';
 
 // Sidebar pieces live at module scope (not inside App) so React re-renders
 // don't remount them. A remount would orphan the tour's highlighted element
@@ -39,10 +40,11 @@ const RailItem = ({ icon: Icon, label, active, onClick }) => (
 const Sidebar = ({ activeTab, onNavigate, onOpenSettings }) => (
   <div className="w-[60px] bg-background border-r border-edge flex flex-col items-center py-4 shrink-0">
     <div className="w-9 h-9 rounded-lg overflow-hidden border border-edge mb-5 shrink-0">
-      <img src="/logo-openshorts.png" alt="OpenShorts" className="w-full h-full object-cover" />
+      <span title="ClipFactory AI" className="h-full flex items-center justify-center text-primary font-bold text-xs">CF</span>
     </div>
 
     <nav className="flex-1 flex flex-col gap-1.5 w-full">
+      <RailItem icon={Activity} label="Production control" active={activeTab === 'automation'} onClick={() => onNavigate('automation')} />
       <RailItem icon={Scissors} label="Clip Generator" active={activeTab === 'dashboard'} onClick={() => onNavigate('dashboard')} />
       <RailItem icon={Film} label="Podcast Trailer" active={activeTab === 'trailer'} onClick={() => onNavigate('trailer')} />
       <RailItem icon={Calendar} label="Calendar" active={activeTab === 'calendar'} onClick={() => onNavigate('calendar')} />
@@ -199,7 +201,7 @@ function App() {
   const youtubeBridgeAvailable = Boolean(window.openOpusYouTube?.signIn);
   // dashboard, settings, trailer.
   // #trailer is a legacy deep link from when the trailer tool was its own page.
-  const [activeTab, setActiveTab] = useState(() => (window.location.hash === '#trailer' ? 'trailer' : 'dashboard'));
+  const [activeTab, setActiveTab] = useState(() => (window.location.hash === '#automation' ? 'automation' : window.location.hash === '#trailer' ? 'trailer' : 'dashboard'));
 
   const [sessionRecovered, setSessionRecovered] = useState(false);
   const [showScheduleWeek, setShowScheduleWeek] = useState(false);
@@ -1283,7 +1285,7 @@ function App() {
               Take the tour
             </button>
 
-            {!aiReady && (
+            {!aiReady && activeTab !== 'automation' && (
               <button
                 onClick={() => setActiveTab('settings')}
                 className="text-xs text-amber-400 bg-amber-500/10 hover:bg-amber-500/20 px-3 py-1 rounded-full border border-amber-500/30 transition-colors flex items-center gap-1.5"
@@ -1297,7 +1299,7 @@ function App() {
         </header>
 
         {/* Persistent Missing Keys Banner — visible on every screen */}
-        {!aiReady && activeTab !== 'settings' && (
+        {!aiReady && activeTab !== 'settings' && activeTab !== 'automation' && (
           <div className="mx-6 mt-3 p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl flex items-center justify-between gap-4 shrink-0 animate-[fadeIn_0.3s_ease-out]">
             <div className="flex items-center gap-3 text-sm text-amber-200">
               <KeyRound size={16} className="shrink-0 text-amber-400" />
@@ -1332,9 +1334,14 @@ function App() {
         )}
 
         {/* Main Workspace */}
-        <div className="flex-1 overflow-hidden relative">
+        <div className="flex-1 min-h-0 overflow-hidden relative">
 
           {/* View: Settings */}
+          {activeTab === 'automation' && (
+            <div className="h-full overflow-y-auto custom-scrollbar">
+              <AutomationPanel />
+            </div>
+          )}
           {activeTab === 'settings' && (
             <div className="h-full overflow-y-auto custom-scrollbar p-8 max-w-2xl mx-auto animate-[fadeIn_0.3s_ease-out]">
               <div className="flex items-center justify-between mb-8">

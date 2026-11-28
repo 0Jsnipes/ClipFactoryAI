@@ -29,6 +29,16 @@ output/
 # Secrets
 .env
 .env.local
+.env.*
+!.env.example
+**/node_modules/
+**/dist/
+.pytest_cache/
+.playwright-mcp/
+data/
+*.sqlite*
+*.db
+*.pem
 
 
 # Generated metadata

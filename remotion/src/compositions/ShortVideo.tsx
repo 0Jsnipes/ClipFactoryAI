@@ -13,6 +13,8 @@ import { TextOverlays } from "./TextOverlays";
 import { TransitionOverlay } from "./TransitionOverlay";
 import { TransitionZoom } from "./TransitionZoom";
 import { remapCaptions } from "../lib/edl";
+import { ProductionAudio } from './ProductionAudio';
+import { Sequence } from 'remotion';
 
 /**
  * Main composition that layers all post-processing on top of the base video.
@@ -23,7 +25,7 @@ import { remapCaptions } from "../lib/edl";
  * 16:9 source (see ReframedVideo).
  */
 export const ShortVideo: React.FC<Record<string, unknown>> = (rawProps) => {
-  const { videoUrl, sourceVideoUrl, framing, subtitles, hook, effects } =
+  const { videoUrl, sourceVideoUrl, framing, subtitles, hook, effects, branding, productionMusic, commentary } =
     rawProps as unknown as ShortVideoProps;
   const { fps } = useVideoConfig();
 
@@ -87,6 +89,16 @@ export const ShortVideo: React.FC<Record<string, unknown>> = (rawProps) => {
 
       {/* Layer 6: Hook text overlay */}
       {hook && <HookOverlay config={hook} />}
+      {branding && <div style={{position: 'absolute', left: '10%', bottom: '12%', color: 'white',
+        fontFamily: 'sans-serif', fontSize: 22, opacity: 0.85, textShadow: '0 2px 4px #000'}}>{branding}</div>}
+      {productionMusic && <ProductionAudio config={productionMusic} />}
+      {commentary && <Sequence from={Math.round(commentary.fromSec * fps)}
+        durationInFrames={Math.max(1, Math.round((commentary.untilSec-commentary.fromSec) * fps))}>
+        <div style={{position:'absolute',left:'10%',right:'16%',top:'18%',color:'white',fontFamily:'sans-serif',
+          fontSize:28,lineHeight:1.35,padding:18,background:'rgba(0,0,0,0.8)',borderRadius:10}}>
+          <div style={{fontSize:18,marginBottom:8,color:'#FFDD00'}}>{commentary.label}</div>{commentary.text}
+        </div>
+      </Sequence>}
 
       {/* Layer 7: Background music (legacy single-track field). normalizeFraming
           migrates this into `audio[]` on load, so in practice this is null

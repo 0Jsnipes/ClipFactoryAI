@@ -9,11 +9,31 @@ __pycache__
 *.so
 .Python
 .venv
+.env
+.env.*
+!.env.example
+data/
+output/
+uploads/
+downloads/
+*.sqlite*
+*.db
+*.pem
+*.key
+**/dist/
 venv/
 ENV/
 .eggs/
 *.egg-info/
 .pytest_cache/
+.cache/
+.config/
+.playwright-mcp/
+**/node_modules/
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
 
 # Node
 node_modules/

@@ -346,9 +346,13 @@ const RangeContent: React.FC<{
   }
 
   if (segment.layout === "fill") {
+    const trackId = segment.trackedFaceIds?.[0];
+    const track = trackId != null ? faceTrackById.get(trackId) : undefined;
+    const face = track ? smoothedFaceRect(track, sourceFrame, faceRange) : null;
     const crop =
       interpolateCrop(segment.cameraKeyframes, sourceFrame) ??
-      centerCrop(width / height, source.width, source.height);
+      (face ? cropForFace(face, width / height, source.width, source.height)
+        : centerCrop(width / height, source.width, source.height));
     return (
       <AbsoluteFill style={{ backgroundColor: "#000" }}>
         <CroppedVideo

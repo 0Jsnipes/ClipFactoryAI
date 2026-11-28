@@ -112,6 +112,9 @@ export interface RenderParams {
     effects: unknown;
     sourceVideoUrl: string | null;
     framing: unknown;
+    branding?: string;
+    productionMusic?: unknown;
+    commentary?: unknown;
   };
 }
 

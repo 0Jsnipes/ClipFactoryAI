@@ -8,7 +8,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
-  const backendTarget = 'http://backend:8000'
+  const backendTarget = process.env.VITE_PROXY_BACKEND || env.VITE_PROXY_BACKEND || 'http://127.0.0.1:8000'
 
   return {
     plugins: [react()],
@@ -29,6 +29,10 @@ export default defineConfig(({ mode }) => {
 ],
     },
     server: {
+      watch: {
+        usePolling: process.env.VITE_USE_POLLING === 'true',
+        interval: 1000,
+      },
       // Honor a harness/host-assigned port (e.g. preview tooling) when PORT is
       // set; otherwise fall back to Vite's default (5173).
       port: process.env.PORT ? Number(process.env.PORT) : undefined,
@@ -39,7 +43,7 @@ export default defineConfig(({ mode }) => {
       proxy: {
         '/api': {
           target: backendTarget,
-          changeOrigin: true,
+          changeOrigin: false,
         },
         '/videos': {
           target: backendTarget,

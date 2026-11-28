@@ -1,9 +1,20 @@
 services:
   backend:
-    build: .
+    init: true
+    build:
+      context: .
+      args:
+        TORCH_VARIANT: cu128
     container_name: openshorts-backend
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
       # Sign in with ChatGPT: OpenAI redirects the browser to 127.0.0.1:1455.
       - "127.0.0.1:1455:1455"
     volumes:
@@ -14,15 +25,23 @@ services:
       - RENDER_SERVICE_URL=http://renderer:3100
       - CHATGPT_CALLBACK_HOST=0.0.0.0
       - CHATGPT_ALLOW_REMOTE=1
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
+      - WHISPER_DEVICE=cuda
+      - WHISPER_COMPUTE_TYPE=int8_float16
+      - OPENSHORTS_ENCODER=auto
     restart: unless-stopped
 
   frontend:
+    init: true
     build:
       context: .
       dockerfile: dashboard/Dockerfile
     container_name: openshorts-frontend
+    environment:
+      - VITE_PROXY_BACKEND=http://backend:8000
+      - VITE_USE_POLLING=true
     ports:
-      - "5175:5173"
+      - "127.0.0.1:5175:5173"
     volumes:
       - ./dashboard:/app
       - ./remotion:/remotion:ro
@@ -32,19 +51,56 @@ services:
       - backend
 
   renderer:
+    init: true
     build:
       context: .
       dockerfile: render-service/Dockerfile
     container_name: openshorts-renderer
     ports:
-      - "3100:3100"
+      - "127.0.0.1:3100:3100"
     volumes:
       - ./output:/output
     environment:
       - REMOTION_BUNDLE_PATH=/app/remotion
       - OUTPUT_DIR=/output
       - PORT=3100
-      - VITE_PROXY_BACKEND=http://backend:8000
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3100/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 120s
     depends_on:
       - backend
+
+  automation:
+    image: clipfactoryai-backend
+    init: true
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    command: ["python", "-m", "automation.worker"]
+    volumes:
+      - .:/app
+      - ./output:/app/output
+      - ./data:/app/data
+    environment:
+      - RENDER_SERVICE_URL=http://renderer:3100
+      - OPENSHORTS_CLIP_WORKERS=1
+      - MAX_CONCURRENT_JOBS=1
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
+      - WHISPER_DEVICE=cuda
+      - WHISPER_COMPUTE_TYPE=int8_float16
+      - OPENSHORTS_ENCODER=auto
+    restart: unless-stopped
+    stop_grace_period: 45s
+    depends_on:
+      backend:
+        condition: service_started
+      renderer:
+        condition: service_healthy
