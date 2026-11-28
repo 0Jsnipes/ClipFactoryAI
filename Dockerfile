@@ -1,5 +1,6 @@
 # Multi-stage build for smaller final image
 FROM python:3.11-slim AS builder
+ARG TORCH_VARIANT=cpu
 
 WORKDIR /app
 
@@ -15,6 +16,11 @@ RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 RUN pip install --upgrade pip
 RUN pip install --no-cache-dir -r requirements.txt
+RUN if [ "$TORCH_VARIANT" = "cu128" ]; then \
+      pip uninstall -y torch torchvision && \
+      pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cu128 \
+        torch==2.11.0+cu128 torchvision==0.26.0+cu128; \
+    elif [ "$TORCH_VARIANT" != "cpu" ]; then exit 1; fi
 
 # Final stage
 FROM python:3.11-slim
@@ -36,6 +42,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=builder /opt/venv /opt/venv
 ENV PATH="/opt/venv/bin:$PATH"
 ENV PYTHONUNBUFFERED=1
+ENV LD_LIBRARY_PATH="/opt/venv/lib/python3.11/site-packages/nvidia/cublas/lib:/opt/venv/lib/python3.11/site-packages/nvidia/cudnn/lib:/opt/venv/lib/python3.11/site-packages/nvidia/cuda_runtime/lib:/usr/local/nvidia/lib64"
 
 # Always upgrade yt-dlp to latest (YouTube bot-detection changes frequently)
 RUN pip install --upgrade --no-cache-dir yt-dlp

@@ -1,5 +1,17 @@
 import os
 import platform
+import subprocess
+from functools import lru_cache
+
+
+@lru_cache(maxsize=1)
+def nvenc_available():
+    try:
+        result = subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=128x128:rate=10',
+                    '-t', '0.1', '-c:v', 'h264_nvenc', '-f', 'null', '-'], capture_output=True, timeout=15)
+        return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def video_codec_args(quality='intermediate', keyframe_interval=None):
@@ -11,6 +23,15 @@ def video_codec_args(quality='intermediate', keyframe_interval=None):
     quality: 'final' (delivery) or 'intermediate' (cuts/edits, default).
     keyframe_interval: force a GOP size for dense keyframes (editor seek).
     """
+    encoder = os.getenv('OPENSHORTS_ENCODER', 'cpu')
+    if encoder in {'auto', 'nvenc'} and nvenc_available():
+        args = ['-c:v', 'h264_nvenc', '-preset', 'p4', '-rc', 'vbr', '-cq',
+                '19' if quality == 'final' else '17', '-b:v', '0', '-pix_fmt', 'yuv420p']
+        if keyframe_interval:
+            args += ['-g', str(keyframe_interval)]
+        return args
+    if encoder == 'nvenc':
+        raise RuntimeError('NVENC was requested but the runtime encoder probe failed')
     use_hw = platform.system() == 'Darwin' and os.environ.get('OPENSHORTS_HWACCEL', '1') != '0'
     # yuv420p keeps output universally playable (browsers/QuickTime). Encoding
     # from bgr24 rawvideo, ffmpeg can otherwise pick yuv444p → black/unplayable.

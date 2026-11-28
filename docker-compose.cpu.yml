@@ -1,0 +1,23 @@
+# Explicit CPU fallback; leaves the GPU host's normal configuration intact.
+services:
+  backend:
+    build:
+      args:
+        TORCH_VARIANT: cpu
+    deploy:
+      resources:
+        reservations:
+          devices: !reset []
+    environment:
+      WHISPER_DEVICE: cpu
+      WHISPER_COMPUTE_TYPE: int8
+      OPENSHORTS_ENCODER: cpu
+  automation:
+    deploy:
+      resources:
+        reservations:
+          devices: !reset []
+    environment:
+      WHISPER_DEVICE: cpu
+      WHISPER_COMPUTE_TYPE: int8
+      OPENSHORTS_ENCODER: cpu

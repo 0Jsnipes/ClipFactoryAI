@@ -1,8 +1,18 @@
 services:
   backend:
     init: true
-    build: .
+    build:
+      context: .
+      args:
+        TORCH_VARIANT: cu128
     container_name: openshorts-backend
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
     ports:
       - "127.0.0.1:8000:8000"
       # Sign in with ChatGPT: OpenAI redirects the browser to 127.0.0.1:1455.
@@ -15,6 +25,10 @@ services:
       - RENDER_SERVICE_URL=http://renderer:3100
       - CHATGPT_CALLBACK_HOST=0.0.0.0
       - CHATGPT_ALLOW_REMOTE=1
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
+      - WHISPER_DEVICE=cuda
+      - WHISPER_COMPUTE_TYPE=int8_float16
+      - OPENSHORTS_ENCODER=auto
     restart: unless-stopped
 
   frontend:
@@ -57,6 +71,13 @@ services:
   automation:
     image: clipfactoryai-backend
     init: true
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
     command: ["python", "-m", "automation.worker"]
     volumes:
       - .:/app
@@ -66,6 +87,10 @@ services:
       - RENDER_SERVICE_URL=http://renderer:3100
       - OPENSHORTS_CLIP_WORKERS=1
       - MAX_CONCURRENT_JOBS=1
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility,video
+      - WHISPER_DEVICE=cuda
+      - WHISPER_COMPUTE_TYPE=int8_float16
+      - OPENSHORTS_ENCODER=auto
     restart: unless-stopped
     stop_grace_period: 45s
     depends_on:
