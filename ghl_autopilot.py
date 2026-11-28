@@ -142,10 +142,21 @@ class GHLClient:
                             json={'profileIds': profile_ids, 'platforms': platforms})
 
     def post(self, post_id):
-        return self.request("GET", self.prefix + "/posts/" + quote(post_id, safe=""), safe=True)
+        return self.request("GET", self.prefix + "/posts/" + quote(post_id, safe=""), safe=True, headers={'Version': 'v3'})
+
+    def posts(self, *, kind='all'):
+        posts = []
+        for skip in range(0, 10000, 100):
+            response = self.request('POST', self.prefix + '/posts/list', safe=True,
+                headers={'Version': 'v3'}, json={'type': kind, 'skip': str(skip), 'limit': '100'})
+            rows = response.get('results', {}).get('posts', [])
+            posts.extend(rows)
+            if len(rows) < 100:
+                return posts
+        raise GHLError('ghl_post_pagination_limit')
 
     def update_post(self, post_id, body):
-        return self.request('PUT', self.prefix + '/posts/' + quote(post_id, safe=''), json=body)
+        return self.request('PUT', self.prefix + '/posts/' + quote(post_id, safe=''), json=body, headers={'Version': 'v3'})
 
     def upload(self, path):
         # Current documented media endpoint, 25 MB generic / 500 MB video maximum.

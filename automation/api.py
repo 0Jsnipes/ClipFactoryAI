@@ -11,7 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ghl_autopilot import GHLClient, GHLError, public_https, select_accounts
 from .store import Store
-from .publishing import queue_post, sync_post
+from .publishing import queue_post, sync_post, retry_existing_post
+from .storage import StorageError
 
 
 def local_admin(request: Request):
@@ -57,6 +58,11 @@ class Approval(BaseModel):
 class Schedule(BaseModel):
     platform: str
     scheduled_at: datetime | None = None
+
+
+class RetryPost(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    scheduled_at: datetime
 
 
 class ClipText(BaseModel):
@@ -107,22 +113,28 @@ def verify_launch():
     try:
         for platform in platforms:
             matching = [p for p in posts if p['platform'] == platform and p['account_id'] == settings['accounts'].get(platform)
-                        and p['remote_id'] and p['state'] == 'draft']
+                        and p['remote_id'] and p['state'] == 'published']
             verified = set()
             for row in matching:
-                if sync_post(db, client, row) == 'draft':
+                if sync_post(db, client, row) == 'published':
                     clip = db.get('clips', row['clip_id'])
-                    if clip['qa']['passed'] and clip['approved'] and clip['media_url']:
+                    if (clip['qa']['passed'] and clip['approved'] and clip['media_url']
+                            and clip.get('storage_provider') == 'ghl_media' and clip.get('media_checked_at')):
+                        remote = client.post(db.get('publishing', row['id'])['remote_id'])['results']['post']
+                        if not any(m.get('url') == clip['media_url'] for m in remote.get('media', [])):
+                            continue
+                        from .delivery import ensure_ghl_media
+                        ensure_ghl_media(db, clip['id'], client)
                         candidate = db.get('candidates', clip['candidate_id'])
                         db.authorized_source(candidate['source_id'])
                         verified.add(row['clip_id'])
             shared = verified if shared is None else shared & verified
         if not shared:
-            raise ValueError('The same approved clip needs a confirmed GHL draft for each enabled platform')
+            raise ValueError('The same approved GHL-hosted clip needs confirmed published status for each enabled platform')
         with db.connect() as conn:
             conn.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', ('e2e_verified', 'true'))
         return {'verified': True, 'clip_ids': sorted(shared), 'auto_publish': False}
-    except (ValueError, GHLError) as exc:
+    except (ValueError, GHLError, StorageError) as exc:
         raise HTTPException(400, str(exc)) from None
     finally:
         client.close()
@@ -326,7 +338,7 @@ def publish(clip_id: str, body: Schedule):
         result = queue_post(db, client, clip_id, body.platform, body.scheduled_at)
         result.pop('request', None)
         return result
-    except (ValueError, GHLError) as exc:
+    except (ValueError, GHLError, StorageError) as exc:
         raise HTTPException(400, str(exc)) from None
     finally:
         client.close()
@@ -352,6 +364,19 @@ def sync(row_id: str):
     try:
         return {'status': sync_post(db, client, row)}
     except (ValueError, GHLError) as exc:
+        raise HTTPException(400, str(exc)) from None
+    finally:
+        client.close()
+
+
+@router.post('/publishing/{row_id}/retry')
+def retry_failed_post(row_id: str, body: RetryPost):
+    client = GHLClient()
+    try:
+        result = retry_existing_post(store(), client, row_id, body.scheduled_at)
+        result.pop('request', None)
+        return result
+    except (ValueError, GHLError, StorageError) as exc:
         raise HTTPException(400, str(exc)) from None
     finally:
         client.close()

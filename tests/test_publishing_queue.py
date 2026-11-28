@@ -10,7 +10,7 @@ from ghl_autopilot import GHLError
 
 
 @pytest.fixture
-def ready(tmp_path):
+def ready(tmp_path, monkeypatch):
     store = Store(tmp_path / 'state.db')
     source = store.save_source({'name': 'Mine', 'kind': 'url', 'url': 'https://example.com/video',
                                 'permission': 'owned', 'permission_note': 'Creator approval'})
@@ -18,7 +18,8 @@ def ready(tmp_path):
     clip = store.add_clip({'candidate_id': candidate, 'path': 'output/test.mp4', 'source_start': 0,
                            'source_end': 30, 'sha256': 'hash', 'title': 'Title', 'description': 'Description',
                            'score': 90, 'qa': {'passed': True}, 'state': 'ready', 'approved': 1,
-                           'media_url': 'https://example.com/test.mp4'})
+                           'media_url': 'https://example.com/test.mp4', 'storage_provider': 'ghl_media', 'media_file_id': 'file'})
+    monkeypatch.setattr('automation.publishing.ensure_ghl_media', lambda s, i, client: s.get('clips', i))
     store.configure({'accounts': {'youtube': 'account'}})
     return store, clip
 
@@ -109,39 +110,34 @@ def test_verified_draft_is_updated_without_creating_duplicate_post(ready):
     assert client.calls == 2
 
 
-def test_private_media_for_distant_schedule_waits_locally(ready, monkeypatch):
+def test_ghl_hosted_media_supports_distant_schedule_without_presigning(ready):
     store, clip = ready
-    store.update('clips', clip, storage_provider='s3_private', storage_key='clips/hash.mp4', media_expires_at=10)
     with store.connect() as db:
         db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', ('e2e_verified', 'true'))
     client = FakeGHL()
-    def premature(*args, **kwargs):
-        pytest.fail('Distant schedules must not sign or submit prematurely')
-    monkeypatch.setattr('automation.publishing.refresh_clip_url', premature)
     row = queue_post(store, client, clip, 'youtube', datetime.now(timezone.utc) + timedelta(days=20))
-    assert row['available_at'] > time.time() + 12 * 86400
+    assert row['available_at'] <= time.time()
     submit_next(store, client)
-    assert client.calls == 0
-    assert store.get('publishing', row['id'])['state'] == 'queued'
+    assert client.calls == 1
+    assert store.get('publishing', row['id'])['media_expires_at'] is None
 
 
-def test_scheduled_media_refresh_updates_same_remote_post(ready, monkeypatch):
+def test_accessibility_failure_blocks_submission_before_remote_request(ready, monkeypatch):
     store, clip = ready
     client = FakeGHL()
     row = queue_post(store, client, clip, 'youtube')
     submit_next(store, client)
-    target = datetime.now(timezone.utc) + timedelta(days=1)
-    store.update('publishing', row['id'], state='scheduled', schedule_at=target.isoformat(), media_expires_at=10)
-    client.status = 'scheduled'
-    def refreshed(*args, **kwargs):
-        assert kwargs['force'] is True
-        return {'media_url': 'https://example.com/refreshed.mp4', 'media_expires_at': time.time() + 604800}
-    monkeypatch.setattr('automation.publishing.refresh_clip_url', refreshed)
-    reconcile(store, client)
+    store.update('publishing', row['id'], state='queued')
+    from automation.storage import StorageError
+    def inaccessible(*args):
+        raise StorageError('media_head_http_403')
+    monkeypatch.setattr('automation.publishing.ensure_ghl_media', inaccessible)
+    submit_next(store, client)
     saved = store.get('publishing', row['id'])
     assert saved['remote_id'] == 'remote'
-    assert saved['request']['media'][0]['url'].endswith('refreshed.mp4')
-    assert client.calls == 2
+    assert saved['state'] == 'queued'
+    assert saved['error'] == 'media_head_http_403'
+    assert client.calls == 1
 
 
 def test_account_quota_blocks_fourth_daily_clip(ready):
@@ -183,3 +179,47 @@ def test_automatic_schedule_keeps_three_per_platform_and_is_repeatable(ready):
     assert len(rows) == 6
     assert {p: sum(r['platform'] == p for r in rows) for p in ('youtube', 'tiktok')} == {'youtube': 3, 'tiktok': 3}
     assert client.calls == 0  # durable intent only; submission is separately claimed
+
+
+def test_deleted_scheduled_parent_resolves_actual_failed_child(ready):
+    from automation.publishing import sync_post
+    store, clip = ready
+    client = FakeGHL()
+    row = queue_post(store, client, clip, 'youtube')
+    submit_next(store, client)
+    client.post = lambda post_id: {'results': {'post': {'_id': post_id, 'status': 'scheduled', 'deleted': True}}}
+    client.posts = lambda: [{'_id': 'child', 'parentPostId': 'remote', 'platform': 'youtube',
+                             'accountIds': ['account'], 'status': 'failed', 'error': 'Cannot fetch https://secret.example/signed?token=x'}]
+    assert sync_post(store, client, store.get('publishing', row['id'])) == 'failed'
+    saved = store.get('publishing', row['id'])
+    assert saved['remote_id'] == 'child'
+    assert saved['remote_parent_id'] == 'remote'
+    assert 'token=x' not in saved['remote_error']
+
+
+def test_child_resolution_never_guesses_between_multiple_posts(ready):
+    from automation.publishing import sync_post
+    store, clip = ready
+    client = FakeGHL()
+    row = queue_post(store, client, clip, 'youtube')
+    submit_next(store, client)
+    client.post = lambda post_id: {'results': {'post': {'_id': post_id, 'status': 'scheduled', 'deleted': True}}}
+    child = {'parentPostId': 'remote', 'platform': 'youtube', 'accountIds': ['account'], 'status': 'published'}
+    client.posts = lambda: [{**child, '_id': 'one'}, {**child, '_id': 'two'}]
+    assert sync_post(store, client, store.get('publishing', row['id'])) == 'confirming'
+    assert client.calls == 1
+
+
+def test_failed_retry_updates_existing_post_and_cannot_duplicate_accepted_retry(ready):
+    from automation.publishing import retry_existing_post
+    store, clip = ready
+    client = FakeGHL()
+    row = queue_post(store, client, clip, 'youtube')
+    submit_next(store, client)
+    client.status = 'failed'
+    store.configure({'auto_publish': False, 'publishing_stopped': True})
+    retried = retry_existing_post(store, client, row['id'], datetime.now(timezone.utc)+timedelta(minutes=3), verification=True)
+    assert retried['remote_id'] == 'remote' and retried['state'] == 'scheduled'
+    retry_existing_post(store, client, row['id'], datetime.now(timezone.utc)+timedelta(minutes=4), verification=True)
+    assert client.calls == 2  # one create, exactly one PUT, no second create or retry
+    assert len(store.list('publishing')) == 1

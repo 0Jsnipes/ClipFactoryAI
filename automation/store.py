@@ -15,6 +15,7 @@ TABLES.add('account_analytics')
 TABLES.add('licensed_assets')
 JSON_FIELDS = {'data', 'qa', 'report', 'engagement', 'request', 'detail'}
 JSON_FIELDS.add('topics')
+JSON_FIELDS.add('media_check')
 
 
 def ident():
@@ -291,6 +292,7 @@ class Store:
             if set(fields) - allowed:
                 raise ValueError('Unknown revision fields')
             fields = {**fields, 'approved': 0, 'media_url': None, 'media_expires_at': None, 'storage_provider': None, 'storage_key': None,
+                      'media_file_id': None, 'media_checked_at': None, 'media_check': {},
                       'state': 'awaiting_upload' if fields['qa']['passed'] else 'rejected'}
             values = [json.dumps(v) if k in JSON_FIELDS else v for k, v in fields.items()]
             db.execute('UPDATE clips SET ' + ','.join(f'{k}=?' for k in fields) + ' WHERE id=?', (*values, clip_id))

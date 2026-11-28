@@ -24,17 +24,12 @@ def main():
         store.configure({'accounts': selected, 'enable_tiktok': True, 'enable_youtube': True,
                          'enable_instagram': False, 'post_limit': 3})
         clip = next(c for c in store.list('clips') if c['qa']['passed'])
-        try:
-            media = client.upload(Path(clip['path']))
-            result['direct_ghl_upload'] = 'success' if media.get('url') else 'response_missing_url'
-        except GHLError as exc:
-            result['direct_ghl_upload'] = str(exc)
-        print('Direct GHL upload:', result['direct_ghl_upload'], flush=True)
         Producer(store).upload({'data': {'clip_id': clip['id']}}, store.settings())
         clip = store.get('clips', clip['id'])
-        result['private_storage'] = {'state': clip['state'], 'provider': clip['storage_provider'],
-                                     'expires_at': clip['media_expires_at'], 'private_access_verified': True}
-        print('Private storage uploaded and verified; unsigned request denied.', flush=True)
+        result['direct_ghl_upload'] = 'ghl_hosted_verified'
+        result['media_access'] = clip['media_check']
+        result['private_storage'] = {'provider': clip['backup_provider'], 'backup_registered': bool(clip['backup_key'])}
+        print('GHL-hosted HEAD/GET/range access verified; R2 is backup-only.', flush=True)
         for job in store.list('jobs'):
             if job['kind'] == 'upload' and job['data'].get('clip_id') == clip['id']:
                 store.update('jobs', job['id'], state='done', error=None, lease_until=0)
@@ -49,11 +44,12 @@ def main():
             else:
                 result['drafts'][platform] = {'state': row['state'], 'error': row['error']}
             print(platform, 'draft read-back:', result['drafts'][platform]['state'], flush=True)
-        if all(result['drafts'].get(p, {}).get('state') == 'draft' for p in ('tiktok', 'youtube')):
+        if all(result['drafts'].get(p, {}).get('state') == 'published' for p in ('tiktok', 'youtube')):
             from automation.api import verify_launch
             result['launch_gate'] = verify_launch()['verified']
         else:
             result['launch_gate'] = False
+            print('Draft validation alone cannot open the published verification gate.', flush=True)
         result['auto_publish'] = store.settings()['auto_publish']
         result['measured_at'] = time.time()
         target = store.path.parent / 'storage-and-drafts-verification.json'

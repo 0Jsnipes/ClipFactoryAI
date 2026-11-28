@@ -2,6 +2,8 @@
 
 Date: November 28, 2026, America/New_York. Branch: `feature/ghl-autopilot`.
 
+**Updated after the first real publishing failure:** private R2 presigned delivery was replaced with direct GHL Media Storage delivery. Both platforms have now actually published the unchanged test clip. See [media delivery incident and verified recovery](media-delivery-incident.md) for current behavior, actual public links and regression results. The sections below preserve the earlier scheduling-stage evidence.
+
 ## Verified publishing path
 
 The locally configured Cloudflare R2 credentials successfully uploaded the retained real clip to a private bucket. Signed GET range requests succeeded; unsigned requests were rejected with R2's authentication error. No public bucket or public ACL was required or enabled. Credentials and signed URLs are omitted from client state, this report, and diagnostic output.

@@ -70,7 +70,7 @@ class Producer:
         if shutil.disk_usage(OUTPUT).free < settings['min_free_gb'] * 1024 ** 3:
             raise ValueError('disk_space_below_minimum')
         handler = {'discover': self.discover, 'produce': self.produce, 'finalize': self.finalize,
-                   'upload': self.upload}[job['kind']]
+                   'upload': self.upload, 'backup': self.backup}[job['kind']]
         handler(job, settings)
 
     def discover(self, job, settings):
@@ -337,31 +337,26 @@ class Producer:
         clip = self.store.get('clips', job['data']['clip_id'])
         candidate = self.store.get('candidates', clip['candidate_id'])
         self.store.authorized_source(candidate['source_id'])
-        if clip['media_url']:
-            return
-        path = Path(clip['path'])
-        from s3_uploader import get_s3_client
-        s3 = get_s3_client()
-        media = {}
-        if s3 and os.getenv('AWS_S3_BUCKET'):
-            from .storage import PrivateStorage, verify_signed_access
-            media = PrivateStorage(s3).upload(path, clip['sha256'])
-            verify_signed_access(media['media_url'])
-            media_url = media['media_url']
-        elif os.getenv('GHL_ACCESS_TOKEN') and os.getenv('GHL_LOCATION_ID'):
-            client = GHLClient()
-            try:
-                response = client.upload(path)
-                media_url = response.get('url')
-            finally:
-                client.close()
-        else:
-            raise ValueError('storage_not_configured')
-        public_https(media_url or '')
-        if not media:
-            from .storage import verify_signed_access
-            verify_signed_access(media_url, require_private=False)
-        self.store.update('clips', clip['id'], **{**media, 'media_url': media_url, 'state': 'ready'})
+        from .delivery import ensure_ghl_media
+        client = GHLClient()
+        try:
+            clip = ensure_ghl_media(self.store, clip['id'], client)
+        finally:
+            client.close()
+        self.store.update('clips', clip['id'], state='ready')
+        if os.getenv('AWS_S3_BUCKET') and clip.get('backup_key') != f"clips/{clip['sha256']}.mp4":
+            self.store.enqueue('backup', {'clip_id': clip['id']}, 'backup:' + clip['sha256'], job.get('run_id'))
+
+    def backup(self, job, settings):
+        from .storage import private_storage
+        from .delivery import validate_delivery_file
+        clip = self.store.get('clips', job['data']['clip_id'])
+        candidate = self.store.get('candidates', clip['candidate_id'])
+        self.store.authorized_source(candidate['source_id'])
+        validate_delivery_file(clip['path'], clip['sha256'])
+        # R2 stays private and is never used as a Social Planner media reference.
+        media = private_storage().upload(Path(clip['path']), clip['sha256'])
+        self.store.update('clips', clip['id'], backup_provider=media['storage_provider'], backup_key=media['storage_key'])
 
 
 def finish_runs(store):

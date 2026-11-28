@@ -57,3 +57,17 @@ def test_invalid_permissions_do_not_create_source(monkeypatch, tmp_path):
     response = api.put('/api/automation/sources', json={'name': 'Mine', 'kind': 'url',
                     'url': 'https://example.com/video', 'permission': 'owned'})
     assert response.status_code == 400
+
+
+def test_retry_api_cannot_expose_controlled_verification_override(monkeypatch, tmp_path):
+    api = client(monkeypatch, tmp_path)
+    response = api.post('/api/automation/publishing/unknown/retry', json={
+        'scheduled_at': '2030-01-01T10:00:00Z', 'verification': True})
+    assert response.status_code == 422
+
+
+def test_draft_validation_cannot_open_publication_gate(monkeypatch, tmp_path):
+    api = client(monkeypatch, tmp_path)
+    response = api.post('/api/automation/verify-launch', json={})
+    assert response.status_code == 400
+    assert 'published status' in response.json()['detail']
