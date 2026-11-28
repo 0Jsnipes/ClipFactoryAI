@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 from ghl_autopilot import GHLError, payload
 from .store import ident
+from .storage import PUBLISH_GRACE, refresh_clip_url, scheduling_window, StorageError
 
 
 def queue_post(store, client, clip_id, platform, scheduled_at=None):
@@ -27,6 +28,15 @@ def queue_post(store, client, clip_id, platform, scheduled_at=None):
             raise ValueError('End-to-end path must be verified before scheduling')
         if scheduled_at.tzinfo is None or scheduled_at <= datetime.now(timezone.utc):
             raise ValueError('Schedule must be a future time with timezone')
+    now = time.time()
+    available = now
+    if clip.get('storage_provider') == 's3_private':
+        import os
+        ttl = int(os.getenv('MEDIA_URL_TTL_SECONDS', '604800'))
+        available = scheduling_window(scheduled_at, now, ttl=ttl)
+        if available <= now:
+            clip = refresh_clip_url(store, clip_id,
+                    needed_until=scheduled_at.timestamp() + PUBLISH_GRACE if scheduled_at else None)
     description = clip['qa'].get('descriptions', {}).get(platform, clip['description'])
     body = payload(platform, account, client.user, clip['media_url'], description, clip['title'], scheduled_at)
     with store.connect() as db:
@@ -44,12 +54,12 @@ def queue_post(store, client, clip_id, platform, scheduled_at=None):
                 raise ValueError('Daily account publishing limit reached')
         row_id = existing['id'] if existing else ident()
         if existing:
-            db.execute("UPDATE publishing SET state='queued',schedule_at=?,request=?,error=NULL,available_at=0 WHERE id=?",
-                       (scheduled_at.isoformat() if scheduled_at else None, json.dumps(body), row_id))
+            db.execute("UPDATE publishing SET state='queued',schedule_at=?,request=?,error=NULL,available_at=?,media_expires_at=? WHERE id=?",
+                       (scheduled_at.isoformat() if scheduled_at else None, json.dumps(body), available, clip.get('media_expires_at'), row_id))
         else:
-            db.execute('INSERT INTO publishing (id,clip_id,platform,account_id,schedule_at,request,created_at) VALUES (?,?,?,?,?,?,?)',
+            db.execute('INSERT INTO publishing (id,clip_id,platform,account_id,schedule_at,request,created_at,available_at,media_expires_at) VALUES (?,?,?,?,?,?,?,?,?)',
                    (row_id, clip_id, platform, account, scheduled_at.isoformat() if scheduled_at else None,
-                    json.dumps(body), time.time()))
+                    json.dumps(body), now, available, clip.get('media_expires_at')))
     return store.get('publishing', row_id)
 
 
@@ -97,6 +107,11 @@ def submit_next(store, client):
             return
         if settings['accounts'].get(row['platform']) != row['account_id'] or not clip['approved']:
             raise ValueError('Account or clip approval changed')
+        needed = datetime.fromisoformat(row['schedule_at']).timestamp() + PUBLISH_GRACE if row['schedule_at'] else None
+        clip = refresh_clip_url(store, row['clip_id'], needed_until=needed)
+        if row['request']['media'][0]['url'] != clip['media_url']:
+            row['request']['media'][0]['url'] = clip['media_url']
+            store.update('publishing', row_id, request=row['request'], media_expires_at=clip.get('media_expires_at'))
         response = client.update_post(row['remote_id'], row['request']) if row['remote_id'] else client.create(row['request'])
         post = response.get('results', {}).get('post', {})
         remote_id = post.get('_id') or post.get('id')
@@ -105,6 +120,8 @@ def submit_next(store, client):
         # Save remote ID before read-back so a read timeout can never trigger another create.
         store.update('publishing', row_id, remote_id=remote_id, state='confirming')
         sync_post(store, client, store.get('publishing', row_id))
+    except StorageError as exc:
+        store.update('publishing', row_id, state='queued', error=str(exc), available_at=time.time() + 300)
     except ValueError:
         store.update('publishing', row_id, state='blocked', error='approval_or_configuration_changed')
     except GHLError as exc:
@@ -124,8 +141,16 @@ def reconcile(store, client):
     for row in store.list('publishing'):
         if row['remote_id'] and row['state'] in {'confirming', 'scheduled', 'in_progress', 'in_review'}:
             try:
-                sync_post(store, client, row)
-            except GHLError as exc:
+                status = sync_post(store, client, row)
+                if status == 'scheduled' and row.get('media_expires_at'):
+                    target = datetime.fromisoformat(row['schedule_at']).timestamp() + PUBLISH_GRACE
+                    if row['media_expires_at'] < max(time.time() + PUBLISH_GRACE, target):
+                        clip = refresh_clip_url(store, row['clip_id'], needed_until=target, force=True)
+                        body = {**row['request'], 'media': [{'url': clip['media_url'], 'type': 'video/mp4'}]}
+                        client.update_post(row['remote_id'], body)
+                        store.update('publishing', row['id'], request=body, media_expires_at=clip['media_expires_at'])
+                        sync_post(store, client, store.get('publishing', row['id']))
+            except (GHLError, StorageError) as exc:
                 store.update('publishing', row['id'], error=str(exc))
 
 

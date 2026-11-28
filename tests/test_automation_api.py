@@ -37,6 +37,21 @@ def test_credentials_are_boolean_and_not_returned(monkeypatch, tmp_path):
     assert 'never-return-this-secret' not in response.text
 
 
+def test_signed_media_capability_is_not_returned_to_dashboard(monkeypatch, tmp_path):
+    from automation.store import Store
+    api = client(monkeypatch, tmp_path)
+    store = Store()
+    source = store.save_source({'name': 'Mine', 'kind': 'url', 'url': 'https://example.com/v',
+                                'permission': 'owned', 'permission_note': 'Creator'})
+    candidate = store.add_candidate(source['id'], {'url': source['url']})
+    store.add_clip({'candidate_id': candidate, 'path': 'output/clip.mp4', 'source_start': 0, 'source_end': 30,
+            'sha256': 'hash', 'title': 'Title', 'description': 'Description', 'score': 90, 'qa': {'passed': True},
+            'state': 'ready', 'media_url': 'https://storage.example.com/v?X-Amz-Signature=secret-capability'})
+    response = api.get('/api/automation/state')
+    assert response.json()['clips'][0]['media_available'] is True
+    assert 'secret-capability' not in response.text
+
+
 def test_invalid_permissions_do_not_create_source(monkeypatch, tmp_path):
     api = client(monkeypatch, tmp_path)
     response = api.put('/api/automation/sources', json={'name': 'Mine', 'kind': 'url',

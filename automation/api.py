@@ -117,6 +117,8 @@ def state():
     clips = db.list('clips')
     output = Path(os.getenv('OPENSHORTS_OUTPUT_DIR', 'output')).resolve()
     for clip in clips:
+        clip['media_available'] = bool(clip.get('media_url'))
+        clip.pop('media_url', None)
         path = Path(clip['path']).resolve()
         clip['video_url'] = '/videos/' + quote(path.relative_to(output).as_posix(), safe='/') if path.is_relative_to(output) else None
         candidate = db.get('candidates', clip['candidate_id'])
@@ -244,7 +246,9 @@ def approve(clip_id: str, body: Approval):
     if body.approved and not clip['qa']['passed']:
         raise HTTPException(400, 'Clip failed quality checks')
     db.update('clips', clip_id, approved=int(body.approved))
-    return db.get('clips', clip_id)
+    result = db.get('clips', clip_id)
+    result['media_available'] = bool(result.pop('media_url', None))
+    return result
 
 
 @router.patch('/clips/{clip_id}')
@@ -296,7 +300,9 @@ def publish(clip_id: str, body: Schedule):
         selected = select_accounts(client.accounts(), db.settings()['accounts'])
         if selected.get(body.platform) != db.settings()['accounts'].get(body.platform):
             raise ValueError('Selected account must be connected')
-        return queue_post(db, client, clip_id, body.platform, body.scheduled_at)
+        result = queue_post(db, client, clip_id, body.platform, body.scheduled_at)
+        result.pop('request', None)
+        return result
     except (ValueError, GHLError) as exc:
         raise HTTPException(400, str(exc)) from None
     finally:

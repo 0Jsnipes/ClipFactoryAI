@@ -267,7 +267,7 @@ class Store:
             allowed = {'path', 'sha256', 'qa', 'title', 'description', 'score', 'reason'}
             if set(fields) - allowed:
                 raise ValueError('Unknown revision fields')
-            fields = {**fields, 'approved': 0, 'media_url': None,
+            fields = {**fields, 'approved': 0, 'media_url': None, 'media_expires_at': None, 'storage_provider': None, 'storage_key': None,
                       'state': 'awaiting_upload' if fields['qa']['passed'] else 'rejected'}
             values = [json.dumps(v) if k in JSON_FIELDS else v for k, v in fields.items()]
             db.execute('UPDATE clips SET ' + ','.join(f'{k}=?' for k in fields) + ' WHERE id=?', (*values, clip_id))

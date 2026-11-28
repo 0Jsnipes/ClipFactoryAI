@@ -297,11 +297,12 @@ class Producer:
         path = Path(clip['path'])
         from s3_uploader import get_s3_client
         s3 = get_s3_client()
-        base = os.getenv('S3_PUBLIC_BASE_URL', '').rstrip('/')
-        if s3 and base and os.getenv('AWS_S3_BUCKET'):
-            key = f"clips/{clip['sha256']}.mp4"
-            s3.upload_file(str(path), os.environ['AWS_S3_BUCKET'], key, ExtraArgs={'ContentType': 'video/mp4'})
-            media_url = base + '/' + key
+        media = {}
+        if s3 and os.getenv('AWS_S3_BUCKET'):
+            from .storage import PrivateStorage, verify_signed_access
+            media = PrivateStorage(s3).upload(path, clip['sha256'])
+            verify_signed_access(media['media_url'])
+            media_url = media['media_url']
         elif os.getenv('GHL_ACCESS_TOKEN') and os.getenv('GHL_LOCATION_ID'):
             client = GHLClient()
             try:
@@ -312,10 +313,10 @@ class Producer:
         else:
             raise ValueError('storage_not_configured')
         public_https(media_url or '')
-        with httpx.Client(timeout=30) as client:
-            response = client.head(media_url)
-            response.raise_for_status()
-        self.store.update('clips', clip['id'], media_url=media_url, state='ready')
+        if not media:
+            from .storage import verify_signed_access
+            verify_signed_access(media_url, require_private=False)
+        self.store.update('clips', clip['id'], **{**media, 'media_url': media_url, 'state': 'ready'})
 
 
 def finish_runs(store):
