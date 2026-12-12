@@ -15,6 +15,20 @@ def test_feed_only_returns_video_enclosures_and_tracks_attribution():
     assert entries[0]['published_at'] == '2026-11-27T12:00:00+00:00'
 
 
+def test_youtube_channel_feed_is_parsed_as_feed_not_sent_to_ytdlp(monkeypatch):
+    import httpx
+    from automation import discovery
+    atom = '''<feed xmlns="http://www.w3.org/2005/Atom" xmlns:yt="http://www.youtube.com/xml/schemas/2015">
+        <entry><yt:videoId>p3fzPL49-rk</yt:videoId><title>Talk</title><published>2026-12-01T00:00:00+00:00</published></entry>
+        </feed>'''
+    monkeypatch.setattr(discovery, 'public_https', lambda url: url)
+    monkeypatch.setattr(discovery.subprocess, 'run', lambda *a, **k: pytest.fail('yt-dlp must not be used for feeds'))
+    monkeypatch.setattr(httpx.Client, 'get', lambda self, url: httpx.Response(200, text=atom, request=httpx.Request('GET', url)))
+    entries = discovery.discover({'kind': 'youtube', 'creator': '',
+                                  'url': 'https://www.youtube.com/feeds/videos.xml?channel_id=UCAuUUnT6oDeKwE6v1NGQxug'})
+    assert [e['url'] for e in entries] == ['https://www.youtube.com/watch?v=p3fzPL49-rk']
+
+
 def test_feedback_requires_sufficient_samples():
     assert ranking_score(80, [1000000] * 2, 100) == 80
     assert 80 < ranking_score(80, [1000] * 10, 100) <= 90

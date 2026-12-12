@@ -15,6 +15,58 @@ def test_finished_run_reports_real_shortfall(tmp_path):
     assert report['report']['shortfall'] == 100
 
 
+def test_source_discovery_failures_are_counted_not_hidden(tmp_path, monkeypatch):
+    import httpx
+    from automation import worker
+    store = Store(tmp_path / 'state.db')
+    bad = store.save_source({'name': 'missing', 'kind': 'youtube', 'url': 'https://www.youtube.com/feeds/videos.xml?channel_id=x',
+                             'permission': 'authorized', 'permission_note': 'test'})
+    gone = store.save_source({'name': 'gone', 'kind': 'youtube', 'url': 'https://www.youtube.com/@gone',
+                              'permission': 'authorized', 'permission_note': 'test'})
+    def fake_discover(source):
+        if source['id'] == bad['id']:
+            request = httpx.Request('GET', source['url'])
+            raise httpx.HTTPStatusError('404', request=request, response=httpx.Response(404, request=request))
+        raise ValueError('channel_not_found')
+    monkeypatch.setattr(worker, 'discover', fake_discover)
+    run = store.start_run('2030-01-01')
+    job = store.claim('worker')
+    worker.Producer(store).discover(job, store.settings())
+    store.update('jobs', job['id'], state='done')
+    finish_runs(store)
+    report = store.get('runs', run['id'])['report']
+    assert report['sources_checked'] == 2 and report['sources_failed'] == 2 and report['candidates_found'] == 0
+    assert sorted(e['code'] for e in report['discovery_errors']) == ['channel_not_found', 'http_404']
+    assert report['failed_jobs'] == 0
+
+
+def test_ranking_skips_disabled_sources_and_queues_enabled_ones(tmp_path, monkeypatch):
+    from automation import worker
+    store = Store(tmp_path / 'state.db')
+    old = store.save_source({'name': 'old', 'kind': 'url', 'url': 'https://www.youtube.com/watch?v=aaaaaaaaaaa',
+                             'permission': 'authorized', 'permission_note': 'test'})
+    live = store.save_source({'name': 'live', 'kind': 'url', 'url': 'https://www.youtube.com/watch?v=bbbbbbbbbbb',
+                              'permission': 'authorized', 'permission_note': 'test'})
+    stale = [store.add_candidate(old['id'], {'url': f'https://www.youtube.com/watch?v=old{i:08d}', 'title': f'old {i}'})
+             for i in range(60)]
+    fresh = store.add_candidate(live['id'], {'url': 'https://www.youtube.com/watch?v=bbbbbbbbbbb', 'title': 'fresh vlog'})
+    store.save_source({**old, 'enabled': False})
+    monkeypatch.setattr(worker, 'discover', lambda source: [])
+    prompts = []
+    def fake_ask(_store, _key, prompt, **_kw):
+        prompts.append(prompt)
+        return {'candidates': [{'id': fresh, 'score': 80, 'reason': 'funny', 'topic': 'vlogs'}]}
+    monkeypatch.setattr(worker, 'ask_json', fake_ask)
+    run = store.start_run('2030-01-01')
+    job = store.claim('worker')
+    worker.Producer(store).discover(job, store.settings())
+    assert len(prompts) == 1
+    assert fresh in prompts[0] and not any(c in prompts[0] for c in stale)
+    assert 'educational' not in prompts[0]
+    assert store.get('runs', run['id'])['report']['eligible_sources'] == 1
+    assert any(j['kind'] == 'produce' and j['data']['candidate_id'] == fresh for j in store.list('jobs'))
+
+
 def test_auto_scheduling_is_disabled_before_verification(tmp_path):
     store = Store(tmp_path / 'state.db')
     class NeverCalled:

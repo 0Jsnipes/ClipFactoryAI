@@ -94,7 +94,7 @@ export default function AutomationPanel() {
       {data.system_health && <p className="text-sm text-muted">{data.system_health.cpu_count} CPU threads · {data.system_health.ram_available_gb ?? 'Unknown'} GB RAM available · GPU: {data.system_health.gpu.available ? `${data.system_health.gpu.name} · ${data.system_health.gpu.utilization_percent ?? '—'}% · ${data.system_health.gpu.vram_used_mb ?? '—'}/${data.system_health.gpu.vram_total_mb} MB VRAM` : 'unavailable in container'}</p>}
       <h2 className="text-lg font-medium">Daily production reports</h2>
       {!data.runs.length && <p className="text-muted text-sm">Add an authorized source to begin. The daily target never overrides quality or permission checks.</p>}
-      {data.runs.map(run => <div key={run.id} className="border-b border-edge py-3 flex flex-wrap gap-3 justify-between text-sm"><span>{run.day}</span><Badge>{run.state}</Badge><span>{run.report.generated ?? '—'} clips · {run.report.shortfall ?? '—'} shortfall · {run.report.failed_jobs ?? 0} failed jobs</span></div>)}
+      {data.runs.map(run => <div key={run.id} className="border-b border-edge py-3 flex flex-wrap gap-3 justify-between text-sm"><span>{run.day}{run.daily_key ? '' : ' · manual'}</span><Badge>{run.state}</Badge><span>{run.report.generated ?? '—'} clips · {run.report.shortfall ?? '—'} shortfall · {run.report.failed_jobs ?? 0} failed jobs · {run.report.discovery_errors?.length ?? 0} failed sources</span></div>)}
     </>}
     {section === 'Content Sources' && <>
       <h2 className="text-lg font-medium">Authorized content library</h2>

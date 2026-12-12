@@ -95,7 +95,10 @@ def discover(source):
         return [{'url': str(p.resolve()), 'title': p.stem, 'published_at': datetime.fromtimestamp(p.stat().st_mtime).isoformat()}
                 for p in sorted(directory.glob('*')) if p.suffix.lower() in {'.mp4', '.mkv', '.mov', '.webm'}][:50]
     url = public_https(source['url'])
-    if source['kind'] in {'rss', 'podcast'}:
+    # YouTube channel feeds (/feeds/videos.xml) are Atom feeds. yt-dlp resolves them to an
+    # empty channel tab (or 404s), so they must be read as feeds like rss/podcast sources.
+    is_youtube_feed = urlsplit(url).path == '/feeds/videos.xml'
+    if source['kind'] in {'rss', 'podcast'} or (source['kind'] == 'youtube' and is_youtube_feed):
         with httpx.Client(timeout=30, follow_redirects=False) as client:
             response = client.get(url)
             response.raise_for_status()
@@ -120,7 +123,7 @@ def discover(source):
                              '--dump-single-json', '--skip-download', '--no-warnings', url],
                             capture_output=True, text=True, timeout=120)
     if result.returncode:
-        raise ValueError('Channel discovery failed')
+        raise ValueError('channel_not_found' if 'does not exist' in result.stderr else 'channel_discovery_failed')
     data = json.loads(result.stdout)
     return [{'url': public_https(e.get('webpage_url') or e.get('url', '')), 'title': e.get('title', ''),
              'duration': e.get('duration'), 'creator': e.get('channel') or source['creator'],
