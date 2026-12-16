@@ -21,6 +21,62 @@ function Field({ label, children }) {
   return <label className="flex flex-col gap-1.5 text-sm text-muted">{label}{children}</label>;
 }
 
+const LOGO_POSITIONS = [
+  ['top-left', 'Top left'], ['top-center', 'Top center'], ['top-right', 'Top right'],
+  ['middle-left', 'Middle left'], ['center', 'Center'], ['middle-right', 'Middle right'],
+  ['bottom-left', 'Bottom left'], ['bottom-center', 'Bottom center'], ['bottom-right', 'Bottom right'],
+];
+// Mirrors remotion/src/compositions/LogoWatermark.tsx so the preview matches the render.
+function logoPreviewStyle(position, size, opacity) {
+  const [row, col] = position === 'center' ? ['middle', 'center'] : position.split('-');
+  const style = { position: 'absolute', width: `${size * 100}%`, opacity };
+  const shift = [];
+  if (col === 'left') style.left = '8%'; else if (col === 'right') style.right = '8%'; else { style.left = '50%'; shift.push('translateX(-50%)'); }
+  if (row === 'top') style.top = '10%'; else if (row === 'bottom') style.bottom = '34%'; else { style.top = '50%'; shift.push('translateY(-50%)'); }
+  if (shift.length) style.transform = shift.join(' ');
+  return style;
+}
+const LOGO_FIELDS = ['logo_path', 'logo_position', 'logo_size', 'logo_opacity', 'logo_url'];
+
+function SourceLogo({ item, busy, act }) {
+  const [image, setImage] = useState(null);
+  const [position, setPosition] = useState(item.logo_position || 'center');
+  const [size, setSize] = useState(item.logo_size || 0.25);
+  const [opacity, setOpacity] = useState(item.logo_opacity || 0.8);
+  const preview = image || (item.logo_url ? getApiUrl(item.logo_url) : null);
+  const pick = e => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => setImage(reader.result);
+    reader.readAsDataURL(file);
+  };
+  return <div className="w-full flex flex-wrap gap-4 items-start border border-edge rounded-lg p-3">
+    <div aria-label="Logo placement preview" className="relative w-24 aspect-[9/16] rounded bg-gradient-to-b from-zinc-700 to-zinc-900 overflow-hidden shrink-0">
+      <div className="absolute left-[12%] right-[12%] top-[66%] h-[8%] rounded bg-white/25" title="Captions" />
+      {preview && <img src={preview} alt="" style={logoPreviewStyle(position, size, opacity)} />}
+    </div>
+    <div className="flex-1 min-w-[220px] grid sm:grid-cols-2 gap-3">
+      <Field label="Watermark logo (PNG, JPG or WebP — transparent PNG works best)">
+        <input type="file" accept="image/png,image/jpeg,image/webp" className="text-sm" onChange={pick} />
+      </Field>
+      <Field label="Position"><select className={input} value={position} onChange={e => setPosition(e.target.value)}>
+        {LOGO_POSITIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></Field>
+      <Field label={`Size: ${Math.round(size * 100)}% of video width`}>
+        <input type="range" min="0.05" max="0.6" step="0.01" value={size} onChange={e => setSize(Number(e.target.value))} /></Field>
+      <Field label={`Opacity: ${Math.round(opacity * 100)}%`}>
+        <input type="range" min="0.1" max="1" step="0.05" value={opacity} onChange={e => setOpacity(Number(e.target.value))} /></Field>
+      <div className="sm:col-span-2 flex flex-wrap gap-2">
+        <button className={button} disabled={busy || !preview} onClick={() => act(async () => {
+          await api(`/sources/${item.id}/logo`, 'PUT', { ...(image ? { image } : {}), position, size, opacity });
+          setImage(null);
+        }, 'Logo saved. New clips from this source will show it; use Regenerate for existing clips.')}>Save logo</button>
+        {item.logo_url && <button className={button} disabled={busy} onClick={() => act(() => api(`/sources/${item.id}/logo`, 'DELETE', {}), 'Logo removed.')}>Remove logo</button>}
+      </div>
+    </div>
+  </div>;
+}
+
 function Badge({ children }) {
   return <span className="text-xs rounded border border-edge px-2 py-1 text-muted">{String(children).replaceAll('_', ' ')}</span>;
 }
@@ -108,7 +164,7 @@ export default function AutomationPanel() {
         <div className="sm:col-span-2"><Field label="Permission evidence / confirmation"><textarea className={input} required={source.permission !== 'pending' && source.permission !== 'rejected'} value={source.permission_note} onChange={e => setSource({ ...source, permission_note: e.target.value })} /></Field></div>
         <button className={button} disabled={busy} type="submit">{source.id ? 'Update source' : 'Add source'}</button>
       </form>
-      {data.sources.filter(s => s.enabled).map(item => <div key={item.id} className="flex flex-wrap items-center gap-3 border-b border-edge pb-3"><span className="flex-1 min-w-0"><strong>{item.name}</strong><p className="text-xs text-muted truncate">{item.url}</p></span><Badge>{item.permission}</Badge><button className={button} onClick={() => { const { created_at: _created, ...editable } = item; setSource({ ...editable, enabled: !!editable.enabled }); }}>Edit</button><button className={button} disabled={busy} onClick={() => act(() => api('/sources/' + item.id, 'DELETE', {}), 'Source disabled; history retained.')}>Remove</button></div>)}
+      {data.sources.filter(s => s.enabled).map(item => <div key={item.id} className="flex flex-wrap items-center gap-3 border-b border-edge pb-3"><span className="flex-1 min-w-0"><strong>{item.name}</strong><p className="text-xs text-muted truncate">{item.url}</p></span><Badge>{item.permission}</Badge><button className={button} onClick={() => { const { created_at: _created, ...rest } = item; const editable = Object.fromEntries(Object.entries(rest).filter(([k]) => !LOGO_FIELDS.includes(k))); setSource({ ...editable, enabled: !!editable.enabled }); }}>Edit</button><button className={button} disabled={busy} onClick={() => act(() => api('/sources/' + item.id, 'DELETE', {}), 'Source disabled; history retained.')}>Remove</button><SourceLogo item={item} busy={busy} act={act} /></div>)}
       <h2 className="text-lg font-medium">Optional AI research</h2><p className="text-sm text-muted">Suggestions stay pending until permission is verified.</p>
       <div className="flex gap-2"><input aria-label="Research topic" className={input} value={research} onChange={e => setResearch(e.target.value)} placeholder="Topic to research" /><button className={button} disabled={busy || !research} onClick={() => act(() => api('/research', 'POST', { topic: research }), 'Suggestions added for review.')}>Research</button></div>
       <h2 className="text-lg font-medium">Discovered videos & history</h2>{data.candidates.map(c => <div key={c.id} className="border-b border-edge py-3 text-sm"><div className="flex gap-3"><span className="flex-1">{c.title}</span><Badge>{c.state}</Badge><span>{Math.round(c.score)} predicted</span></div><p className="text-muted mt-1">{c.reason}</p></div>)}

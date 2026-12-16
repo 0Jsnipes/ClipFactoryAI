@@ -113,6 +113,7 @@ export interface RenderParams {
     sourceVideoUrl: string | null;
     framing: unknown;
     branding?: string;
+    logo?: { url: string; position: string; size: number; opacity: number } | null;
     productionMusic?: unknown;
     commentary?: unknown;
   };

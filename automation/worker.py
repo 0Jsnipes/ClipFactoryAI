@@ -286,12 +286,14 @@ class Producer:
                     raise ValueError('edited_context_review_failed')
                 review['edited_context'] = context
             baked.with_suffix('.edit-plan' + suffix + '.json').write_text(json.dumps(plan))
+            from .branding import logo_props
+            logo = logo_props(source)
             with httpx.Client(timeout=60) as client:
                 if not state.get('render_id'):
                     response = client.post(renderer + '/render', json={'jobId': metadata.parent.name, 'clipIndex': index,
                         'props': {'videoUrl': '/videos/' + metadata.parent.name + '/' + quote(baked.name),
                             'fps': fps, 'width': 1080, 'height': 1920, 'durationInFrames': plan['duration_frames'],
-                            'subtitles': subtitles, 'branding': settings['branding'],
+                            'subtitles': subtitles, 'branding': settings['branding'], 'logo': logo,
                             'sourceVideoUrl': '/videos/' + metadata.parent.name + '/' + quote(source_path.name),
                             'framing': plan['framing'], 'effects': plan['effects'], 'productionMusic': plan['music'],
                             'commentary': plan['commentary'],
@@ -317,7 +319,7 @@ class Producer:
                     if STOP.wait(2) or time.monotonic() > deadline:
                         raise TimeoutError('renderer_timeout')
             # Store caption and branding configuration alongside the finished media for inspection/editing.
-            final_path.with_suffix('.captions.json').write_text(json.dumps({'subtitles': subtitles, 'branding': settings['branding']}))
+            final_path.with_suffix('.captions.json').write_text(json.dumps({'subtitles': subtitles, 'branding': settings['branding'], 'logo': logo}))
         qa = validate_media(final_path, min_duration=settings['min_duration'], max_duration=settings['max_duration'],
                             max_black_ratio=settings['max_black_ratio'], max_silence_ratio=settings['max_silence_ratio'])
         qa['semantic_review'] = review

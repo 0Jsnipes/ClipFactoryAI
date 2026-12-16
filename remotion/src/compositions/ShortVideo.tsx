@@ -14,6 +14,7 @@ import { TransitionOverlay } from "./TransitionOverlay";
 import { TransitionZoom } from "./TransitionZoom";
 import { remapCaptions } from "../lib/edl";
 import { ProductionAudio } from './ProductionAudio';
+import { LogoWatermark } from './LogoWatermark';
 import { Sequence } from 'remotion';
 
 /**
@@ -25,7 +26,7 @@ import { Sequence } from 'remotion';
  * 16:9 source (see ReframedVideo).
  */
 export const ShortVideo: React.FC<Record<string, unknown>> = (rawProps) => {
-  const { videoUrl, sourceVideoUrl, framing, subtitles, hook, effects, branding, productionMusic, commentary } =
+  const { videoUrl, sourceVideoUrl, framing, subtitles, hook, effects, branding, logo, productionMusic, commentary } =
     rawProps as unknown as ShortVideoProps;
   const { fps } = useVideoConfig();
 
@@ -89,7 +90,8 @@ export const ShortVideo: React.FC<Record<string, unknown>> = (rawProps) => {
 
       {/* Layer 6: Hook text overlay */}
       {hook && <HookOverlay config={hook} />}
-      {branding && <div style={{position: 'absolute', left: '10%', bottom: '12%', color: 'white',
+      {/* Source logo watermark replaces the plain-text brand label when present */}
+      {logo ? <LogoWatermark config={logo} /> : branding && <div style={{position: 'absolute', left: '10%', bottom: '12%', color: 'white',
         fontFamily: 'sans-serif', fontSize: 22, opacity: 0.85, textShadow: '0 2px 4px #000'}}>{branding}</div>}
       {productionMusic && <ProductionAudio config={productionMusic} />}
       {commentary && <Sequence from={Math.round(commentary.fromSec * fps)}

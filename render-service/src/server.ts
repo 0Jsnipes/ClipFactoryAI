@@ -69,6 +69,18 @@ const renderRequestSchema = z.object({
     sourceVideoUrl: z.string().nullable().optional(),
     framing: z.any().nullable().optional(),
     branding: z.string().max(80).optional(),
+    logo: z
+      .object({
+        url: z.string().min(1),
+        position: z.enum([
+          "center", "top-left", "top-center", "top-right", "middle-left",
+          "middle-right", "bottom-left", "bottom-center", "bottom-right",
+        ]),
+        size: z.number().min(0.05).max(0.6),
+        opacity: z.number().min(0.1).max(1),
+      })
+      .nullable()
+      .optional(),
     productionMusic: z.any().nullable().optional(),
     commentary: z.any().nullable().optional(),
   }),
@@ -201,6 +213,7 @@ app.post("/render", (req, res) => {
         sourceVideoUrl: resolvedSourceVideoUrl,
         framing: resolvedFraming ?? null,
         branding: props.branding,
+        logo: props.logo ? { ...props.logo, url: resolveUrl(props.logo.url) } : null,
         productionMusic: props.productionMusic ? {...props.productionMusic, url: resolveUrl(props.productionMusic.url)} : null,
         commentary: props.commentary ?? null,
       },

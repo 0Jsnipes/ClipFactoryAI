@@ -51,6 +51,15 @@ class Source(BaseModel):
     enabled: bool = True
 
 
+class SourceLogo(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    # Browser data URL (data:image/png;base64,...). Omit to change only placement.
+    image: str | None = Field(default=None, max_length=7_200_000)
+    position: str = 'center'
+    size: float = 0.25
+    opacity: float = 0.8
+
+
 class Approval(BaseModel):
     approved: bool
 
@@ -162,7 +171,7 @@ def state():
     from .health import system_health
     generated = sum(datetime.fromtimestamp(c['created_at'], ZoneInfo(settings['timezone'])).date() == day and c['state'] != 'rejected' for c in clips)
     costs = [c for c in db.list('costs') if c['day'] == str(day)]
-    return {'settings': settings, 'sources': db.list('sources'), 'candidates': db.list('candidates'),
+    return {'settings': settings, 'sources': [_with_logo_url(s) for s in db.list('sources')], 'candidates': db.list('candidates'),
             'clips': clips, 'jobs': db.list('jobs'), 'runs': db.list('runs'), 'publishing': publishing,
             'metrics': db.list('metrics'), 'account_analytics': db.list('account_analytics'),
             'licensed_assets': db.list('licensed_assets'),
@@ -227,6 +236,31 @@ def remove_source(source_id: str):
         raise HTTPException(404, 'Source not found')
     db.update('sources', source_id, enabled=0)
     return {'removed': True, 'history_preserved': True}
+
+
+def _with_logo_url(source):
+    from .branding import logo_url
+    return {**source, 'logo_url': logo_url(source)}
+
+
+@router.put('/sources/{source_id}/logo')
+def save_source_logo(source_id: str, body: SourceLogo):
+    from .branding import save_logo
+    try:
+        return _with_logo_url(save_logo(store(), source_id, body.image, body.position, body.size, body.opacity))
+    except LookupError:
+        raise HTTPException(404, 'Source not found') from None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+@router.delete('/sources/{source_id}/logo')
+def delete_source_logo(source_id: str):
+    from .branding import remove_logo
+    try:
+        return _with_logo_url(remove_logo(store(), source_id))
+    except LookupError:
+        raise HTTPException(404, 'Source not found') from None
 
 
 @router.post('/research')

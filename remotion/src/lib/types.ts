@@ -480,9 +480,23 @@ export interface FramingConfig {
   sourceVolume?: number;
 }
 
+// --- Source logo watermark ---
+export type LogoPosition =
+  | "center" | "top-left" | "top-center" | "top-right" | "middle-left"
+  | "middle-right" | "bottom-left" | "bottom-center" | "bottom-right";
+
+export interface LogoConfig {
+  url: string;
+  position: LogoPosition;
+  /** Logo width as a fraction of the frame width (0.05–0.6). */
+  size: number;
+  opacity: number;
+}
+
 // --- Main composition props ---
 export interface ShortVideoProps {
   branding?: string;
+  logo?: LogoConfig | null;
   productionMusic?: { url: string; volume: number; duckedVolume: number; speech: {startMs: number; endMs: number}[] } | null;
   commentary?: { text: string; label: string; fromSec: number; untilSec: number } | null;
   videoUrl: string;
@@ -812,6 +826,18 @@ export const shortVideoPropsSchema = z.object({
   productionMusic: z.any().nullable().optional(),
   commentary: z.any().nullable().optional(),
   branding: z.string().max(80).optional(),
+  logo: z
+    .object({
+      url: z.string(),
+      position: z.enum([
+        "center", "top-left", "top-center", "top-right", "middle-left",
+        "middle-right", "bottom-left", "bottom-center", "bottom-right",
+      ]),
+      size: z.number().min(0.05).max(0.6),
+      opacity: z.number().min(0.1).max(1),
+    })
+    .nullable()
+    .optional(),
   videoUrl: z.string(),
   durationInFrames: z.number().int().positive(),
   fps: z.number().positive(),
