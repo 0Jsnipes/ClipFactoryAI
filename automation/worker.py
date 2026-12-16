@@ -19,6 +19,7 @@ from ghl_autopilot import GHLClient, GHLError, public_https
 from .ai import ask_json
 from .discovery import discover, local_path, ranking_score
 from .media import caption_words, probe, validate_media, validate_captions
+from .presets import PRESETS
 from .publishing import reconcile, recover_submissions, submit_next, schedule_automatic
 from .store import Store, due_day, ident
 
@@ -238,7 +239,7 @@ class Producer:
                 '{"complete_sentence":true,"context_faithful":true,"reason":"...","title":"...",'
                 '"youtube_description":"...","tiktok_description":"...","hook":"accurate opening hook, max 10 words",'
                 '"hook_accurate":true,"keywords":["words actually spoken"],'
-                '"editing_preset":"business|comedy|motivational|technology|interviews",'
+                '"editing_preset":"' + '|'.join(PRESETS) + '",'
                 '"commentary_accurate":false,"suggested_commentary":"optional accurate educational observation, not a quote"}. '
                 'Evaluate the separately labeled user commentary for support in the source; never attribute it to the speaker. '
                 'USER COMMENTARY: ' + json.dumps(settings.get('commentary_text', '')) +
@@ -263,8 +264,8 @@ class Producer:
             if settings.get('active_speaker', True) and not framing.get('editedAt'):
                 from .speakers import analyze_speakers, apply_speaker_turns
                 from .presets import configured_presets
-                from .editing import select_preset
-                selected = select_preset(' '.join(w['text'] for w in words), settings.get('editing_preset', 'auto'))
+                from .editing import choose_preset
+                selected = choose_preset(' '.join(w['text'] for w in words), settings, review)
                 hold = configured_presets(settings.get('editing_presets'))[selected]['speaker_hold']
                 activity_file = baked.with_suffix('.speaker-activity.json')
                 if activity_file.exists():

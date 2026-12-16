@@ -171,7 +171,8 @@ def state():
     from .health import system_health
     generated = sum(datetime.fromtimestamp(c['created_at'], ZoneInfo(settings['timezone'])).date() == day and c['state'] != 'rejected' for c in clips)
     costs = [c for c in db.list('costs') if c['day'] == str(day)]
-    return {'settings': settings, 'sources': [_with_logo_url(s) for s in db.list('sources')], 'candidates': db.list('candidates'),
+    from .presets import PRESETS
+    return {'settings': settings, 'editing_preset_names': list(PRESETS), 'sources': [_with_logo_url(s) for s in db.list('sources')], 'candidates': db.list('candidates'),
             'clips': clips, 'jobs': db.list('jobs'), 'runs': db.list('runs'), 'publishing': publishing,
             'metrics': db.list('metrics'), 'account_analytics': db.list('account_analytics'),
             'licensed_assets': db.list('licensed_assets'),

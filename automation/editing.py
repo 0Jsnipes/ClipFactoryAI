@@ -13,13 +13,33 @@ def select_preset(text, preferred='auto'):
             raise ValueError('Unknown editing preset')
         return preferred
     text = text.lower()
+    # Fallback when the AI review doesn't name a preset. Terms match at the start of a word,
+    # so "date" matches "dates"/"dating" but never "update".
     topics = {'technology': ('artificial intelligence', 'software', 'technology', 'coding', 'machine learning'),
               'comedy': ('hilarious', 'joke', 'laugh', 'funny', 'comedy'),
               'motivational': ('discipline', 'mindset', 'motivation', 'resilience', 'never give up'),
-              'business': ('business', 'company', 'revenue', 'entrepreneur', 'startup', 'sales')}
-    scores = {name: sum(text.count(term) for term in terms) for name, terms in topics.items()}
+              'business': ('business', 'company', 'revenue', 'entrepreneur', 'startup', 'sales'),
+              'gaming': ('gameplay', 'gaming', 'gamer', 'boss fight', 'speedrun', 'fortnite', 'minecraft',
+                         'call of duty', 'warzone', 'valorant', 'headshot', 'clutch', 'respawn'),
+              'streaming': ('stream', 'twitch', 'chat', 'subscriber', 'donation', 'raid', 'viewers'),
+              'drama': ('drama', 'beef', 'exposed', 'called out', 'betrayal', 'cheated', 'lawsuit'),
+              'dating': ('dating', 'date', 'girlfriend', 'boyfriend', 'crush', 'relationship', 'first kiss', 'tinder'),
+              'music': ('song', 'album', 'lyrics', 'rapper', 'producer', 'concert', 'mixtape'),
+              'podcasts': ('podcast', 'episode', 'our guest', 'on the show'),
+              'vlogs': ('vlog', 'today we', 'day in my life', 'come with me'),
+              'lifestyle': ('routine', 'skincare', 'workout', 'outfit', 'self care', 'apartment'),
+              'entertainment': ('celebrity', 'movie', 'reality show', 'viral', 'red carpet', 'premiere')}
+    scores = {name: sum(len(re.findall(r'\b' + re.escape(term), text)) for term in terms) for name, terms in topics.items()}
     best = max(scores, key=scores.get)
     return best if scores[best] else 'interviews'
+
+
+def choose_preset(text, settings, review):
+    """The preset for a clip: the fixed setting, else the AI review's pick, else keyword matching."""
+    chosen = settings.get('editing_preset', 'auto')
+    if chosen == 'auto' and review.get('editing_preset') in configured_presets():
+        chosen = review['editing_preset']
+    return select_preset(text, chosen)
 
 
 def silence_cuts(words, *, fps, origin, threshold_ms=650, margin_ms=100):
@@ -93,10 +113,7 @@ def asset_url(asset):
 
 def build_plan(framing, words, review, settings, *, assets=()):
     text = ' '.join(word['text'] for word in words)
-    chosen = settings.get('editing_preset', 'auto')
-    if chosen == 'auto' and review.get('editing_preset') in configured_presets():
-        chosen = review['editing_preset']
-    name = select_preset(text, chosen)
+    name = choose_preset(text, settings, review)
     preset = configured_presets(settings.get('editing_presets'))[name]
     framing = copy.deepcopy(framing)
     fps = float(framing['source']['fps'])

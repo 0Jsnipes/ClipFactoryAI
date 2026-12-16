@@ -10,6 +10,49 @@ def test_content_presets_select_business_comedy_and_tech():
     assert select_preset('A new artificial intelligence software model') == 'technology'
 
 
+@pytest.mark.parametrize('text, expected', [
+    ('That clutch headshot in Fortnite was insane', 'gaming'),
+    ('Chat went crazy when the raid hit the stream', 'streaming'),
+    ('He got exposed and the beef is real', 'drama'),
+    ('My first date with my crush was awkward', 'dating'),
+    ('We dropped the song from the new album', 'music'),
+    ('Welcome back to the podcast, our guest today', 'podcasts'),
+    ('Today we are going to the beach, come with me', 'vlogs'),
+    ('My morning skincare routine and workout', 'lifestyle'),
+    ('The celebrity premiere on the red carpet went viral', 'entertainment'),
+    ('Nothing special was said here', 'interviews'),
+])
+def test_niche_presets_selected_from_speech(text, expected):
+    assert select_preset(text) == expected
+
+
+def test_keywords_match_word_starts_only():
+    # "update" must not count as "date"; "dates" still does.
+    assert select_preset('Quick update on the software') == 'technology'
+    assert select_preset('Two dates this week, both great') == 'dating'
+
+
+def test_ai_review_can_pick_any_niche_preset_and_overrides_still_apply():
+    from automation.editing import choose_preset
+    from automation.presets import PRESETS, configured_presets
+    for name in PRESETS:
+        assert choose_preset('plain words', {'editing_preset': 'auto'}, {'editing_preset': name}) == name
+    assert choose_preset('plain words', {'editing_preset': 'drama'}, {'editing_preset': 'gaming'}) == 'drama'
+    assert choose_preset('plain words', {'editing_preset': 'auto'}, {'editing_preset': 'not-a-preset'}) == 'interviews'
+    custom = configured_presets({'gaming': {'highlight': '#123456', 'font_size': 62}})
+    assert custom['gaming']['highlight'] == '#123456' and custom['streaming'] == PRESETS['streaming']
+
+
+def test_every_niche_preset_passes_caption_readability():
+    from automation.media import validate_captions
+    from automation.presets import PRESETS, configured_presets
+    configured_presets({name: dict(values) for name, values in PRESETS.items()})  # all within allowed ranges
+    words = [{'text': t, 'startMs': i * 300, 'endMs': i * 300 + 250}
+             for i, t in enumerate('absolutely UNBELIEVABLE headshot!!! speedrunning championship collaboration'.split())]
+    for name, preset in PRESETS.items():
+        assert validate_captions(words, font_size=preset['font_size'], max_words=preset['max_words'])['reasons'] == [], name
+
+
 def test_silence_cuts_preserve_words_and_remap_exact_source_frames():
     words = [{'text': 'Hello', 'startMs': 0, 'endMs': 500},
              {'text': 'world', 'startMs': 2000, 'endMs': 2500}]
