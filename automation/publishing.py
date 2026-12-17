@@ -221,6 +221,7 @@ def reconcile(store, client):
 # Automatic posts go out only between 4pm and 7pm in the configured timezone.
 PUBLISH_WINDOW_START = 16
 PUBLISH_WINDOW_END = 19
+LOOKAHEAD_DAYS = 7  # clips finished after the window are booked into the next free day
 
 
 def schedule_automatic(store, client, now=None):
@@ -240,17 +241,21 @@ def schedule_automatic(store, client, now=None):
         used = {p['clip_id'] for p in posts if p['account_id'] == account and p['schedule_at']}
         existing = [datetime.fromisoformat(p['schedule_at']).astimezone(zone) for p in posts
                     if p['account_id'] == account and p['schedule_at'] and p['state'] not in {'cancelled', 'rejected'}]
-        today = [v for v in existing if v.date() == local.date()]
-        remaining = max(0, limit - len(today))
-        if not remaining:
-            continue
-        # Evenly distribute posts across the posting window (local time) and respect a 10-minute lead.
+        # Evenly distribute posts across each day's posting window (local time), respecting a
+        # 10-minute lead and the per-day limit. Clips that miss today's window roll to the next
+        # day that still has room, so nothing that finishes after hours is dropped.
         span = PUBLISH_WINDOW_END - PUBLISH_WINDOW_START
-        slots = [local.replace(hour=PUBLISH_WINDOW_START, minute=0, second=0, microsecond=0)
-                 + timedelta(hours=span * i / max(1, limit)) for i in range(limit)]
-        slots = [s for s in slots if s > local + timedelta(minutes=10) and not any(abs((s - v).total_seconds()) < 300 for v in today)]
+        slots = []
+        for offset in range(LOOKAHEAD_DAYS):
+            day = (local + timedelta(days=offset)).date()
+            taken = [v for v in existing if v.date() == day]
+            start = datetime(day.year, day.month, day.day, PUBLISH_WINDOW_START, tzinfo=zone)
+            free = [start + timedelta(hours=span * i / max(1, limit)) for i in range(limit)]
+            free = [s for s in free if s > local + timedelta(minutes=10)
+                    and not any(abs((s - v).total_seconds()) < 300 for v in taken)]
+            slots += free[:max(0, limit - len(taken))]
         for clip in sorted(store.list('clips'), key=lambda c: c['score'], reverse=True):
-            if not remaining or not slots:
+            if not slots:
                 break
             if clip['id'] in used or clip['state'] != 'ready' or not clip['qa']['passed'] or clip['score'] < settings['min_score']:
                 continue
@@ -259,6 +264,5 @@ def schedule_automatic(store, client, now=None):
                 store.authorized_source(candidate['source_id'])
                 store.update('clips', clip['id'], approved=1)
                 queue_post(store, client, clip['id'], platform, slots.pop(0))
-                remaining -= 1
             except ValueError:
                 continue

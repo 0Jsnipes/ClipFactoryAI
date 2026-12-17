@@ -176,25 +176,53 @@ def test_automatic_schedule_keeps_three_per_platform_and_is_repeatable(ready):
     schedule_automatic(store, client, now)
     schedule_automatic(store, client, now)
     rows = store.list('publishing')
-    assert len(rows) == 6
-    assert {p: sum(r['platform'] == p for r in rows) for p in ('youtube', 'tiktok')} == {'youtube': 3, 'tiktok': 3}
-    assert client.calls == 0  # durable intent only; submission is separately claimed
+    # 4 clips, 3/day limit: 3 go out today, the 4th rolls to tomorrow — once each, even when run twice.
+    assert len(rows) == 8
     from zoneinfo import ZoneInfo
     zone = ZoneInfo(store.settings()['timezone'])
+    for p in ('youtube', 'tiktok'):
+        days = [datetime.fromisoformat(r['schedule_at']).astimezone(zone).day for r in rows if r['platform'] == p]
+        assert sorted(days) == [1, 1, 1, 2]
+    assert client.calls == 0  # durable intent only; submission is separately claimed
     local = [datetime.fromisoformat(r['schedule_at']).astimezone(zone) for r in rows]
     assert all(16 <= t.hour < 19 for t in local), local
 
 
-def test_automatic_schedule_skips_window_once_it_has_passed(ready):
+def test_clip_finished_after_window_rolls_to_next_days_window(ready):
+    from zoneinfo import ZoneInfo
     from automation.publishing import schedule_automatic
     store, clip = ready
     store.configure({'accounts': {'youtube': 'account'}})
     with store.connect() as db:
         db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', ('e2e_verified', 'true'))
     store.configure({'auto_publish': True})
-    now = datetime(2030, 1, 2, 0, 30, tzinfo=timezone.utc)  # 19:30 Eastern, after the window
+    now = datetime(2030, 1, 2, 0, 30, tzinfo=timezone.utc)  # 19:30 Eastern Jan 1, after the window
     schedule_automatic(store, FakeGHL(), now)
-    assert store.list('publishing') == []
+    rows = store.list('publishing')
+    assert len(rows) == 1
+    when = datetime.fromisoformat(rows[0]['schedule_at']).astimezone(ZoneInfo(store.settings()['timezone']))
+    assert when.date().isoformat() == '2030-01-02' and 16 <= when.hour < 19
+
+
+def test_full_day_overflows_into_next_day(ready):
+    from zoneinfo import ZoneInfo
+    from automation.publishing import schedule_automatic
+    store, clip = ready
+    store.configure({'accounts': {'youtube': 'account'}, 'post_limit': 2})
+    with store.connect() as db:
+        db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', ('e2e_verified', 'true'))
+    store.configure({'auto_publish': True})
+    original = store.get('clips', clip)
+    fields = {k: v for k, v in original.items() if k not in {'id', 'created_at'}}
+    for index in range(2):
+        store.add_clip({**fields, 'sha256': 'overflow-' + str(index),
+                        'source_start': (index+1)*40, 'source_end': (index+1)*40+30})
+    now = datetime(2030, 1, 1, 14, tzinfo=timezone.utc)  # 09:00 Eastern
+    schedule_automatic(store, FakeGHL(), now)
+    zone = ZoneInfo(store.settings()['timezone'])
+    local = sorted(datetime.fromisoformat(r['schedule_at']).astimezone(zone) for r in store.list('publishing'))
+    assert [t.day for t in local] == [1, 1, 2]
+    assert all(16 <= t.hour < 19 for t in local)
 
 
 def test_deleted_scheduled_parent_resolves_actual_failed_child(ready):
