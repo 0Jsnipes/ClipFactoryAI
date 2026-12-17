@@ -179,6 +179,22 @@ def test_automatic_schedule_keeps_three_per_platform_and_is_repeatable(ready):
     assert len(rows) == 6
     assert {p: sum(r['platform'] == p for r in rows) for p in ('youtube', 'tiktok')} == {'youtube': 3, 'tiktok': 3}
     assert client.calls == 0  # durable intent only; submission is separately claimed
+    from zoneinfo import ZoneInfo
+    zone = ZoneInfo(store.settings()['timezone'])
+    local = [datetime.fromisoformat(r['schedule_at']).astimezone(zone) for r in rows]
+    assert all(16 <= t.hour < 19 for t in local), local
+
+
+def test_automatic_schedule_skips_window_once_it_has_passed(ready):
+    from automation.publishing import schedule_automatic
+    store, clip = ready
+    store.configure({'accounts': {'youtube': 'account'}})
+    with store.connect() as db:
+        db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)', ('e2e_verified', 'true'))
+    store.configure({'auto_publish': True})
+    now = datetime(2030, 1, 2, 0, 30, tzinfo=timezone.utc)  # 19:30 Eastern, after the window
+    schedule_automatic(store, FakeGHL(), now)
+    assert store.list('publishing') == []
 
 
 def test_deleted_scheduled_parent_resolves_actual_failed_child(ready):

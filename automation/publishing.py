@@ -218,6 +218,11 @@ def reconcile(store, client):
                 store.update('publishing', row['id'], error=str(exc))
 
 
+# Automatic posts go out only between 4pm and 7pm in the configured timezone.
+PUBLISH_WINDOW_START = 16
+PUBLISH_WINDOW_END = 19
+
+
 def schedule_automatic(store, client, now=None):
     settings = store.settings()
     if not settings['auto_publish'] or not settings['e2e_verified'] or settings['publishing_stopped']:
@@ -239,9 +244,10 @@ def schedule_automatic(store, client, now=None):
         remaining = max(0, limit - len(today))
         if not remaining:
             continue
-        # Evenly distribute posts across 10:00–20:00 local time and respect a 10-minute lead.
-        slots = [local.replace(hour=10, minute=0, second=0, microsecond=0) + timedelta(hours=10 * i / max(1, limit))
-                 for i in range(limit)]
+        # Evenly distribute posts across the posting window (local time) and respect a 10-minute lead.
+        span = PUBLISH_WINDOW_END - PUBLISH_WINDOW_START
+        slots = [local.replace(hour=PUBLISH_WINDOW_START, minute=0, second=0, microsecond=0)
+                 + timedelta(hours=span * i / max(1, limit)) for i in range(limit)]
         slots = [s for s in slots if s > local + timedelta(minutes=10) and not any(abs((s - v).total_seconds()) < 300 for v in today)]
         for clip in sorted(store.list('clips'), key=lambda c: c['score'], reverse=True):
             if not remaining or not slots:
