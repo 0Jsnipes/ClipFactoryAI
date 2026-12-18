@@ -164,7 +164,8 @@ class Producer:
                     count += 1
         store.update('runs', job['run_id'], state='processing',
                      report={'eligible_sources': count, 'discovery_errors': errors, 'sources_checked': checked,
-                             'sources_failed': len(errors), 'candidates_found': found})
+                             'sources_failed': len(errors), 'candidates_found': found,
+                             'unused_videos': len(candidates)})
 
     def produce(self, job, settings):
         store = self.store
@@ -416,7 +417,7 @@ def finish_runs(store):
         print(json.dumps({'event': 'run_finished', 'run_id': run['id'], 'day': run['day'],
                           'manual': run['daily_key'] is None, 'state': state,
                           **{k: report.get(k) for k in ('generated', 'target', 'failed_jobs', 'sources_checked',
-                                                        'sources_failed', 'candidates_found', 'eligible_sources')}}),
+                                                        'sources_failed', 'candidates_found', 'unused_videos', 'eligible_sources')}}),
               flush=True)
 
 

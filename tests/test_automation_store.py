@@ -64,3 +64,23 @@ def test_concurrent_first_start_applies_migrations_once(tmp_path):
     with ThreadPoolExecutor(max_workers=4) as pool:
         stores = list(pool.map(lambda _: Store(path), range(4)))
     assert all(s.settings()['daily_target'] == 100 for s in stores)
+
+
+@pytest.mark.parametrize('change,attempted,moves', [
+    ({'enabled': 0}, False, True),
+    ({'enabled': 0}, True, False),
+    ({}, False, False),
+    ({'enabled': 0, 'permission': 'rejected'}, False, False),
+])
+def test_unused_video_moves_from_disabled_source_to_enabled_channel(tmp_path, change, attempted, moves):
+    store = Store(tmp_path / 'state.db')
+    base = {'permission': 'authorized', 'permission_note': 'test'}
+    video = {'url': 'https://www.youtube.com/watch?v=aaaaaaaaaaa', 'title': 'episode'}
+    old = store.save_source({'name': 'single', 'kind': 'url', 'url': video['url'], **base})
+    channel = store.save_source({'name': 'channel', 'kind': 'youtube', 'url': 'https://www.youtube.com/@show/videos', **base})
+    candidate = store.add_candidate(old['id'], video)
+    if attempted:
+        store.enqueue('produce', {'candidate_id': candidate}, 'produce:' + candidate)
+    store.save_source({**old, **change})
+    assert store.add_candidate(channel['id'], video) == candidate
+    assert store.get('candidates', candidate)['source_id'] == (channel if moves else old)['id']
