@@ -63,6 +63,10 @@ def run_process(command, timeout, env=None, diagnostic=None):
                 process.wait()
 
 
+def produce_key(candidate):
+    return 'produce:' + candidate['id'] + (':full' if candidate['state'] == 'partial' else '')
+
+
 class Producer:
     def __init__(self, store):
         self.store = store
@@ -106,8 +110,15 @@ class Producer:
                 authorized.add(source['id'])
             except ValueError:
                 pass
+        # A candidate whose produce job already exists (done or terminally failed in an earlier run)
+        # can never be re-queued: enqueue dedupes on this key. Leaving it in the pool let high-scoring
+        # dead candidates fill every daily slot, so runs queued nothing and ended in a silent shortfall.
+        with store.connect() as db:
+            attempted = {r[0] for r in db.execute("SELECT dedupe_key FROM jobs WHERE kind='produce' AND run_id IS NOT ?",
+                                                  (job['run_id'],))}
         candidates = [c for c in store.list('candidates')
-                      if c['state'] in {'discovered', 'partial'} and c['source_id'] in authorized][:50]
+                      if c['state'] in {'discovered', 'partial'} and c['source_id'] in authorized
+                      and produce_key(c) not in attempted][:50]
         if candidates:
             ranking = ask_json(store, job['id'] + ':' + str(job['attempts']),
                 'Score each of these authorized video candidates for how well it can be cut into compelling '
@@ -146,9 +157,11 @@ class Producer:
                 continue
             if candidate['score'] >= settings['min_score']:
                 variant = 'full' if candidate['state'] == 'partial' else 'initial'
-                store.enqueue('produce', {'candidate_id': candidate['id'], 'variant': variant},
-                              'produce:' + candidate['id'] + (':full' if variant == 'full' else ''), job['run_id'])
-                count += 1
+                queued = store.enqueue('produce', {'candidate_id': candidate['id'], 'variant': variant},
+                                       produce_key(candidate), job['run_id'])
+                # Count only jobs that belong to this run (a retried discover may find its own jobs).
+                if store.get('jobs', queued)['run_id'] == job['run_id']:
+                    count += 1
         store.update('runs', job['run_id'], state='processing',
                      report={'eligible_sources': count, 'discovery_errors': errors, 'sources_checked': checked,
                              'sources_failed': len(errors), 'candidates_found': found})
