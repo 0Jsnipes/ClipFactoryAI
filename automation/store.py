@@ -207,6 +207,15 @@ class Store:
                        (row_id, source_id, candidate['url'], candidate.get('title', ''), candidate.get('creator') or source['creator'],
                         candidate.get('published_at'), candidate.get('duration'), source['topic'],
                         json.dumps(candidate.get('engagement', {})), time.time()))
+            # URLs are unique, so a video first added under a since-disabled source stayed tied to it and
+            # was skipped even when an enabled channel lists it. Move it over if it was never attempted;
+            # never override a source whose permission is pending or rejected.
+            marks = ','.join('?' for _ in AUTHORIZED)
+            db.execute("UPDATE candidates SET source_id=? WHERE url=? AND source_id!=? AND state='discovered' "
+                       f'AND source_id IN (SELECT id FROM sources WHERE enabled=0 AND permission IN ({marks})) '
+                       "AND NOT EXISTS (SELECT 1 FROM jobs WHERE kind='produce' "
+                       "AND dedupe_key IN ('produce:' || candidates.id, 'produce:' || candidates.id || ':full'))",
+                       (source_id, candidate['url'], source_id, *sorted(AUTHORIZED)))
             return db.execute('SELECT id FROM candidates WHERE url=?', (candidate['url'],)).fetchone()[0]
 
     def enqueue(self, kind, data, dedupe_key, run_id=None, db=None):
