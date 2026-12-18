@@ -67,6 +67,38 @@ def test_ranking_skips_disabled_sources_and_queues_enabled_ones(tmp_path, monkey
     assert any(j['kind'] == 'produce' and j['data']['candidate_id'] == fresh for j in store.list('jobs'))
 
 
+def test_previously_failed_candidates_do_not_block_new_produce_jobs(tmp_path, monkeypatch):
+    from automation import worker
+    store = Store(tmp_path / 'state.db')
+    store.configure({'daily_target': 10})  # two produce slots per run
+    source = store.save_source({'name': 'src', 'kind': 'url', 'url': 'https://www.youtube.com/watch?v=ccccccccccc',
+                                'permission': 'authorized', 'permission_note': 'test'})
+    dead = [store.add_candidate(source['id'], {'url': f'https://www.youtube.com/watch?v=dead{i:07d}', 'title': f'dead {i}'})
+            for i in range(2)]
+    fresh = [store.add_candidate(source['id'], {'url': f'https://www.youtube.com/watch?v=new{i:08d}', 'title': f'new {i}'})
+             for i in range(2)]
+    # An earlier run already tried (and terminally failed) the top-scoring candidates.
+    old_run = store.start_run('2030-01-01')
+    for cid in dead:
+        failed = store.enqueue('produce', {'candidate_id': cid}, 'produce:' + cid, old_run['id'])
+        store.update('jobs', failed, state='failed')
+    store.update('jobs', store.claim('worker')['id'], state='done')
+    monkeypatch.setattr(worker, 'discover', lambda source: [])
+    prompts = []
+    def fake_ask(_store, _key, prompt, **_kw):
+        prompts.append(prompt)
+        scores = {**{c: 99 for c in dead}, **{c: 70 for c in fresh}}
+        return {'candidates': [{'id': c, 'score': s, 'reason': 'r', 'topic': 't'} for c, s in scores.items()]}
+    monkeypatch.setattr(worker, 'ask_json', fake_ask)
+    run = store.start_run('2030-01-02')
+    job = store.claim('worker', run_id=run['id'])
+    worker.Producer(store).discover(job, store.settings())
+    assert not any(c in prompts[0] for c in dead)
+    queued = [j['data']['candidate_id'] for j in store.list('jobs') if j['kind'] == 'produce' and j['run_id'] == run['id']]
+    assert sorted(queued) == sorted(fresh)
+    assert store.get('runs', run['id'])['report']['eligible_sources'] == 2
+
+
 def test_auto_scheduling_is_disabled_before_verification(tmp_path):
     store = Store(tmp_path / 'state.db')
     class NeverCalled:
